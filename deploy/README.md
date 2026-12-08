@@ -27,12 +27,23 @@ python3 git/extract_waterways.py /путь/к/garmin/russia-latest.osm.pbf work/
 
 Подготовить окружение заранее можно командой `python3 git/water_print_pipeline.py --runtime-dir work/runtime --prepare-offline`.
 
+Скачайте [HydroBASINS Standard](https://www.hydrosheds.org/products/hydrobasins). Для пилота возьмите один уровень для нужного региона. Для всей России используйте файлы одного уровня для всех регионов, которые покрывают область расчёта. Каждый GeoPackage должен содержать один полигональный слой с полем `HYBAS_ID`. Пример конвертации распакованного ShapeFile:
+
+```bash
+ogr2ogr -f GPKG work/data/static/hydrobasins-eu.gpkg /путь/к/слою.shp
+```
+
+В примере ниже имена GeoPackage условные. Для каждого дополнительного региона того же уровня укажите ещё один `--basins`.
+
 ```bash
 python3 git/water_print_pipeline.py work/russia-waterways.gpkg \
   --layer waterways --runtime-dir work/runtime \
-  --hydro-root work/data/static --output work/releases/russia-waterways
+  --hydro-root work/data/static \
+  --basins work/data/static/hydrobasins-eu.gpkg \
+  --basins work/data/static/hydrobasins-si.gpkg \
+  --output work/releases/russia-waterways-basins
 ```
 
-Первый расчёт по всей стране может потребовать значительного объёма RAM и места под промежуточные файлы. HydroRIVERS размещайте в `work/data/static/`. Слой `water_lines_merged` из `work/releases/russia-waterways/04-final.gpkg` содержит `river_index`. Полная речная сеть без индексов остаётся в `work/russia-waterways.gpkg`. Если понадобится Инзер, его можно выбрать по полигону бассейна в QGIS. Для просмотра уже рассчитанных индексов обрезайте итоговый слой.
+Первый расчёт по всей стране может потребовать значительного объёма RAM и места под промежуточные файлы. HydroRIVERS размещайте в `work/data/static/`. Слой `water_lines_merged` из `work/releases/russia-waterways-basins/04-final.gpkg` содержит `river_index` и `basin_id`. В `00-input/input-water.gpkg` таблица `basin_review` содержит FID и OSM ID разрезанных или спорных линий. Сводка находится в `00-input/summary.json`. Участки без однозначного бассейна имеют пустой `basin_id`, а их топология изолирована от остальной сети. Если границы изменятся, используйте новый каталог результата. Для предварительной проверки входных файлов добавьте `--check-only` к команде ранжирования. Полная речная сеть без индексов остаётся в `work/russia-waterways.gpkg`. Если понадобится Инзер, его можно выбрать по полигону бассейна в QGIS. Для просмотра уже рассчитанных индексов обрезайте итоговый слой.
 
 Расписание, сборка MVT и выдача тайлов через SSH-туннель описаны в [ТЗ](../SPEC.md) и относятся к следующим этапам.
