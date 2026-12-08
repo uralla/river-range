@@ -523,6 +523,7 @@ def main():
     p.add_argument('--prepare-offline',action='store_true',help='Подготовить окружение и скачать библиотеки в локальный кэш')
     p.add_argument('--check-only',action='store_true',help='Проверить окружение и структуру входных данных, без расчёта')
     p.add_argument('--self-test',action='store_true',help='Проверить весь процесс на маленьких встроенных примерах')
+    p.add_argument('--runtime-dir',type=Path,help='Каталог окружения и кеша; по умолчанию water-print-tools рядом со скриптом')
     p.add_argument('--guide',action='store_true',help='Показать полную встроенную инструкцию')
     args=p.parse_args()
     if args.guide:print(GUIDE);return
@@ -537,7 +538,7 @@ def main():
             args.source=choices[0]
         args.source=args.source.resolve()
         if not args.source.is_file():p.error('Нет исходника: '+str(args.source))
-    tools=Path(__file__).resolve().parent/'water-print-tools'
+    tools=(args.runtime_dir or Path(__file__).resolve().parent/'water-print-tools').resolve()
     tools.mkdir(parents=True,exist_ok=True)
     # File locks release automatically even after a crash; no stale-lock cleanup needed.
     import fcntl
