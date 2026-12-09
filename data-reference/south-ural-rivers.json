@@ -1,0 +1,126 @@
+{
+  "schema_version": 1,
+  "coordinate_order": "longitude_latitude",
+  "rivers": [
+    {
+      "id": "belaya-agidel",
+      "name": "Белая",
+      "alternative_names": [
+        "Агидель"
+      ],
+      "reference": {
+        "gvr_code": "10010200112111100016731",
+        "length_km": 1430,
+        "source": "https://textual.ru/gvr/index.php?card=182214"
+      },
+      "checks": [
+        {
+          "kind": "confirmed_continuation",
+          "osm_way_id": "27433873",
+          "coordinates": [
+            56.464986675935194,
+            54.387500000000024
+          ],
+          "baseline": {
+            "rank_before": 9,
+            "rank_after": 1,
+            "upstream_km_before": 403.792,
+            "upstream_km_after": 0.503
+          }
+        },
+        {
+          "kind": "confirmed_continuation",
+          "osm_way_id": "37069659",
+          "coordinates": [
+            57.6832399415681,
+            53.53786390969385
+          ],
+          "baseline": {
+            "rank_before": 11,
+            "rank_after": 1,
+            "upstream_km_before": 1077.436,
+            "upstream_km_after": 0.507
+          }
+        }
+      ]
+    },
+    {
+      "id": "sim",
+      "name": "Сим",
+      "flows_into": "belaya-agidel",
+      "reference": {
+        "gvr_code": "10010200612111100018976",
+        "length_km": 239,
+        "source": "https://textual.ru/gvr/index.php?card=182394"
+      },
+      "checks": []
+    },
+    {
+      "id": "inzer",
+      "name": "Инзер",
+      "flows_into": "sim",
+      "reference": {
+        "gvr_code": "10010200612111100019478",
+        "length_km": 307,
+        "source": "https://textual.ru/gvr/index.php?card=182408"
+      },
+      "checks": []
+    },
+    {
+      "id": "ufa",
+      "name": "Уфа",
+      "flows_into": "belaya-agidel",
+      "reference": {
+        "gvr_code": "10010200812111100020106",
+        "length_km": 918,
+        "source": "https://textual.ru/gvr/index.php?card=182592"
+      },
+      "checks": []
+    },
+    {
+      "id": "yurmash-staraya-staritsa",
+      "name": "Юрмаш",
+      "recipient_name": "Старая Старица",
+      "reference": {
+        "gvr_code": "10010201412111100024129",
+        "length_km": 64,
+        "source": "https://waterresources.ru/reki/yurmash-reka-vpadaet-v-staruyu-staritsu/"
+      },
+      "checks": [
+        {
+          "kind": "mapped_headwater",
+          "osm_way_id": "127296090",
+          "coordinates": [
+            56.4250397,
+            54.6399653
+          ],
+          "expected_start_rank": 1,
+          "baseline": {
+            "rank": 4,
+            "segment_km": 8.081
+          }
+        }
+      ]
+    },
+    {
+      "id": "taushka-test-way-215354247",
+      "name": "Таушка",
+      "reference": null,
+      "checks": [
+        {
+          "kind": "mapped_headwater",
+          "osm_way_id": "215354247",
+          "coordinates": [
+            56.5122077,
+            54.7221956
+          ],
+          "expected_start_rank": 1,
+          "baseline": {
+            "rank": 4,
+            "segment_km": 11.343
+          }
+        }
+      ]
+    }
+  ]
+}
