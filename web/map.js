@@ -32,16 +32,73 @@ const labelMinRank = ["step", ["zoom"], 9, 9, 7, 10, 5, 11, 4, 12, 3, 13, 2, 14,
 // at fractional zooms, so no whole rank changes color in a single frame.
 const toneStops = [[6.5,15], [7.5,14], [8.5,13], [9.5,12], [10.5,11], [11.5,10]];
 const isolatedColor = "#B7DDEE";
-function rankTone(color, full) {
+// Explicit display identities, not a promotion of every low-rank named river.
+// The optional mainstem field allows future releases to supply verified links.
+const stemNames = {belaya:"белая", kama:"кама", ural:"урал"};
+// OSM ways matched by name and basin in the South Ural pilot. This also covers
+// existing tiles without macro_basin and new releases built from the same ways.
+const stemWays = [
+  "27433624","27433769","27433873","27434006","27709087","27709311","27709314","27993116",
+  "27993191","27993192","27993196","27993368","27993370","27993391","27993457","27993482",
+  "28166924","28166934","28166935","28167605","28168117","28168264","28169087","28192651",
+  "31679400","31679409","37069457","37069458","37069460","37069659","37069660","37069666",
+  "37069679","37070955","37071120","49176753","49176756","81244468","103496243","119022191",
+  "119022193","122651891","123284193","128160054","128160055","128971521","133299527","205758533",
+  "205758534","205758535","211403727","223451399","227677339","227677340","227909036","227959045",
+  "228926748","228945176","228945179","290251184","290251185","290262479","290262480","319672546",
+  "319672547","328778210","369740417","371926492","371929775","373175655","373175658","417552625",
+  "417552634","474345153","474345154","546873006","559731547","559731550","559731555","559768183",
+  "589454194","671294690","671294693","693713915","701835959","768623236","785289382","914333990",
+  "914333992","1385509508","1385509509","1385509512","1385509514","1385509515","1385509516","1385509518",
+  "1456492688","1456492689","1456492690","1495780458","1495780459","68829906","403933146","27268371",
+  "27268552","27270504","27270886","27270912","27271528","27271995","27272004","27272228",
+  "27272525","27272542","27273268","27288404","27288596","27288602","27289038","27918197",
+  "27918406","28213662","28213665","28213666","28213669","28213671","28213677","28213678",
+  "28213682","28213684","28215098","28215099","28215100","28215105","28215106","28493793",
+  "28494148","39370309","42443510","46725568","46725714","51350170","52075272","71881043",
+  "88699103","99236697","116909394","117911675","118880968","121883616","289339948","290666318",
+  "290666319","310746983","310746984","310746985","310746986","310746987","310746988","310746989",
+  "310746990","310746991","310882567","310882569","310882570","310882572","310882574","310882576",
+  "310882578","310882579","310882582","310882587","367801246","392770641","392770642","405891660",
+  "405891667","405891670","405891674","434922519","472474028","472609087","472609090","472867907",
+  "472867908","472867909","472879224","472879225","472879228","472883595","472883614","642102442",
+  "685562798","685562799","695994173","738179541","738187092","738187094","738187095","738187096",
+  "738201274","738201276","738201278","738201280","738449245","738449251","738472952","738472953",
+  "738472954","738472955","738472960","738472961","738472963","738472964","738472966","785623542",
+  "791431678","857438207","860918201","861352020","861352022","861352023","862009969","862009970",
+  "904337594","955702809","955702810","955702811","1076266224","1367261875","1367261876","1367261877",
+  "1367261878"
+];
+const stemHeadwaters = ["693795864", "785623531", "785623534"];
+const stemLow = {belaya:"#287594", kama:"#477b61", ural:"#986a4e"};
+function rankTone(color, full, mainstem, lowStem) {
   return ["case", ["==", ["get","isolated"], 1], isolatedColor,
+    mainstem, byRank(0,lowStem, full,color),
     byRank(0,"#91C9E0", 4,"#69B4D3", full-1,"#008BBF", full,color)];
 }
-const riverTone = byZoom(...toneStops.flatMap(([zoom,full]) => [zoom, rankTone(riverColor,full)]));
-const macroTone = byZoom(...toneStops.flatMap(([zoom,full]) => [zoom,
-  ["match", ["coalesce", ["get","macro_basin"], "other"],
-    ...Object.entries(macro).flatMap(([key,[,color]]) => [key, rankTone(color,full)]),
-    rankTone(macro.other[1],full)]
-]));
+function lineTones(meta) {
+  const group = ["coalesce", ["get","macro_basin"], releaseBasin(meta) ?? "other"];
+  const name = ["downcase", ["coalesce", ["get","name"], ""]];
+  const way = ["to-string", ["get","osm_id"]];
+  const kind = ["get","waterway"];
+  const mainstem = ["any",
+    ["all", ["==", ["get","mainstem"], 1], ["in", kind, ["literal", ["river","stream"]]]],
+    ["all", ["==", kind, "stream"], ["in", way, ["literal", stemHeadwaters]]],
+    ["all", ["==", kind, "river"], ["any", ["in", way, ["literal", stemWays]],
+      ...Object.entries(stemNames).map(([key, value]) =>
+        ["all", ["==", group, key], ["==", name, value]])
+    ]]
+  ];
+  return {
+    riverTone: byZoom(...toneStops.flatMap(([zoom,full]) =>
+      [zoom, rankTone(riverColor,full,mainstem,"#287594")])),
+    macroTone: byZoom(...toneStops.flatMap(([zoom,full]) => [zoom,
+      ["match", group, ...Object.entries(macro).flatMap(([key,[,color]]) =>
+        [key, rankTone(color,full,mainstem,stemLow[key] ?? "#526e7a")]),
+        rankTone(macro.other[1],full,mainstem,"#526e7a")]
+    ]))
+  };
+}
 const names = {river: "река", stream: "ручей", canal: "канал", ditch: "канава", drain: "дренаж"};
 const checks = {confirmed_continuation: "переход между суббассейнами", mapped_headwater: "контроль истока"};
 const base = new URL(".", location.href);
@@ -245,6 +302,7 @@ async function start() {
     console.warn(event.error);
   });
   map.on("load", async () => {
+    const {riverTone, macroTone} = lineTones(current);
     const ids = [];
     // Late-tier features are physically absent in lower-zoom tiles.
     const add = (mode, minimum) => map.addSource(mode, {
