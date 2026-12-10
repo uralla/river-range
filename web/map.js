@@ -54,10 +54,52 @@ function showScale(item, index) {
     `OSM way: ${b.osm_way_id || "нет"} · ${item.geometry.coordinates.slice().reverse().map(v => v.toFixed(5)).join(", ")}`
   ]);
 }
+const placesLayer = "place-labels";
+function placeDot() {
+  const size = 24;
+  const data = new Uint8Array(size * size * 4);
+  for (let y=0; y<size; y++) for (let x=0; x<size; x++) {
+    const d = Math.hypot(x - 11.5, y - 11.5);
+    const color = d < 8.3 ? [82, 62, 49] : [249, 246, 235];
+    const alpha = Math.min(1, Math.max(0, 10.4 - d));
+    data.set([...color, Math.round(255*alpha)], (y*size+x)*4);
+  }
+  return {width:size, height:size, data};
+}
+function addPlaces(data, before, params) {
+  if (!Array.isArray(data?.places) || !data.places.length) return;
+  map.addImage("place-dot", placeDot(), {pixelRatio:2});
+  map.addSource("places", {type:"geojson", data:{
+    type:"FeatureCollection", features:data.places.map(([name, lon, lat, size, zoom, pop]) => ({
+      type:"Feature", geometry:{type:"Point", coordinates:[lon,lat]},
+      properties:{name, size, zoom, priority:zoom*10000000-pop}
+    }))
+  }});
+  const bySize = (major,town,village) =>
+    ["match",["get","size"],"major",major,"town",town,village];
+  map.addLayer({id:placesLayer, type:"symbol", source:"places",
+    filter:["<=",["get","zoom"],["zoom"]],
+    layout:{"icon-image":"place-dot", "icon-size":bySize(1.05,.78,.50),
+      "icon-padding":2, "text-field":["get","name"], "text-size":bySize(15,13,11),
+      "text-font":["Arial","sans-serif"], "text-anchor":"left", "text-offset":[.53,0],
+      "text-padding":3, "symbol-sort-key":["get","priority"]},
+    paint:{"text-color":"#43342c","text-halo-color":"#f6f4ea","text-halo-width":1.4}
+  }, before);
+  const control = $("places-toggle");
+  control.checked = params.get("places") !== "0";
+  control.onchange = () => {
+    map.setLayoutProperty(placesLayer, "visibility", control.checked ? "visible" : "none");
+    $("places-credit").hidden = !control.checked;
+  };
+  control.onchange();
+  $("places-control").hidden = false;
+}
 function fit() { map.fitBounds(current.bounds, {padding: 48, maxZoom: 12, duration: 0}); }
 
 async function start() {
   const params = new URLSearchParams(location.search);
+  const placeData = fetch(absolute("places.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
+    .then(r => r.ok ? r.json() : null).catch(() => null);
   const latest = await json("current.json");
   const selection = params.get("release");
   if (selection && !safeRelease.test(selection)) throw new Error("Недопустимый выпуск");
@@ -74,6 +116,9 @@ async function start() {
     params.set("compare", [...$("release").options].map(option => option.value).join(","));
     if ($("all").checked) params.set("all", "1"); else params.delete("all");
     if (!$("basins").disabled) params.set("basins", $("basins").checked ? "1" : "0");
+    if (!$("places-control").hidden) {
+      if ($("places-toggle").checked) params.delete("places"); else params.set("places", "0");
+    }
     location.search = params.toString();
   };
   $("all").checked = params.get("all") === "1";
@@ -130,6 +175,8 @@ async function start() {
           "text-font":["sans-serif"], "symbol-spacing":300},
         paint: {"text-color":"#184655", "text-halo-color":"#ecf1e7", "text-halo-width":1.5}});
     }
+    placeData.then(data => addPlaces(data, ids[0] + "-name", params))
+      .catch(error => console.warn("Слой ориентиров недоступен", error));
     $("basins").onchange = () => {
       for (const id of ids) map.setPaintProperty(id, "line-color", $("basins").checked ? color : riverColor);
       $("basin-legend").hidden = !$("basins").checked;
