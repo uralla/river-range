@@ -10,7 +10,7 @@
 
 Предполагается существующий клон `/mnt/nod/river-range/git`. Нужны системный Python с `osgeo` и `ogr2ogr` (в Ubuntu это пакеты `python3-gdal` и `gdal-bin`). На первом сборочном запуске скачивается закреплённый архив MapLibre с проверкой SHA-512. Повторные сборки берут его из `work/map-cache`; браузер ничего не подгружает с CDN. Готовая карта полностью локальна, подложки из сторонних сервисов нет.
 
-Выполните на **exje-bkp** от пользователя `uralla`:
+Выполните на **exje-bkp** от пользователя `uralla`. Сервис слушает `192.168.1.81:18769`, не все интерфейсы:
 
 ```bash
 (
@@ -30,20 +30,32 @@
   install -Dm644 git/deploy/river-range-preview.service \
     "$HOME/.config/systemd/user/river-range-preview.service"
   systemctl --user daemon-reload
-  systemctl --user enable --now river-range-preview.service
-  curl -fsS --retry 4 --retry-connrefused http://127.0.0.1:18769/current.json
+  systemctl --user enable river-range-preview.service
+  systemctl --user restart river-range-preview.service
+  curl --noproxy '*' -fsS --retry 4 --retry-connrefused http://192.168.1.81:18769/current.json
 )
 ```
 
-Если найдено несколько файлов, выберите тот, где в слое `ranked_baseline` 56 694 линии (`ogrinfo -ro -so ФАЙЛ ranked_baseline`). Если нет пользовательского systemd, для разовой проверки можно запустить из того же каталога `/usr/bin/python3 -m http.server 18769 --bind 127.0.0.1 --directory work/map-http` в отдельном терминале. Сервис слушает loopback. Не переносите в HTTP-каталог исходную базу, кэш зависимостей или рабочие файлы.
+Откройте [http://192.168.1.81:18769/](http://192.168.1.81:18769/) с компьютера в локальной сети. SSH и проброс порта на роутере не нужны. Если адрес exje-bkp изменится, обновите его в `--bind` юнита и в ссылке. Если на сервере фильтруется входящий трафик, разрешайте TCP 18769 только с вашей локальной сети, не из интернета.
 
-С компьютера, с которого уже доступен SSH на exje-bkp, откройте PowerShell или терминал и оставьте окно открытым:
+Если карта уже собрана, достаточно обновить клон и переустановить юнит, пересборка тайлов не нужна:
 
 ```bash
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18769:127.0.0.1:18769 uralla@exje-bkp
+(
+  set -e
+  cd /mnt/nod/river-range
+  git -C git pull --ff-only
+  test -s work/map-http/current.json
+  install -Dm644 git/deploy/river-range-preview.service \
+    "$HOME/.config/systemd/user/river-range-preview.service"
+  systemctl --user daemon-reload
+  systemctl --user enable river-range-preview.service
+  systemctl --user restart river-range-preview.service
+  curl --noproxy '*' -fsS --retry 4 --retry-connrefused http://192.168.1.81:18769/current.json
+)
 ```
 
-Затем откройте [http://127.0.0.1:18769/](http://127.0.0.1:18769/). Если exje-bkp доступен только из домашней сети, прямого доступа с работы по этой схеме не будет. Публичный вход ради пилота не открываем.
+Если найдено несколько файлов, выберите тот, где в слое `ranked_baseline` 56 694 линии (`ogrinfo -ro -so ФАЙЛ ranked_baseline`). Без пользовательского systemd разовый запуск из каталога проекта: `/usr/bin/python3 -m http.server 18769 --bind 192.168.1.81 --directory work/map-http`. Не переносите в HTTP-каталог исходную базу, кэш зависимостей или рабочие файлы.
 
 ## Сравнение версий
 
