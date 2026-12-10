@@ -201,3 +201,41 @@ GeoPackage открыт только на чтение; карта не пере
 крупном расчёте; неоднозначные места, циклы и рукава оставляем на проверку.
 Геоотчёт не заменяет проверку слияний разных OSM ways. Основной GeoPackage,
 активная карта и скачивание не меняются.
+
+## Второй проход по всей России и сверка
+
+По той же схеме, что на Белой, объединяем суббассейны с общим конечным
+`NEXT_DOWN` во всех четырёх регионах. Разные выходы не объединяем по
+значению `0`; отсутствующая цель или цикл останавливают подготовку.
+По полному исходному GeoPackage заново считаем крупные водосборы
+без внутренних срезов L08. На последнем шаге автоматически сопоставляем
+до десяти точек первого отчёта, отдельно для местной зоны UTM каждой точки.
+
+```bash
+(
+  set -euo pipefail
+  test "$(hostname -s)" = exje-bkp
+  test "$(id -un)" = uralla
+  mountpoint -q /mnt/nod
+  cd /mnt/nod/river-range
+  git -C git pull --ff-only origin main
+  run=$(mktemp -d "$PWD/work/russia-large.XXXXXX")
+  src="$PWD/work/russia-extract.k1IV95/waterways.gpkg"
+  fine="$PWD/work/releases/russia-lev08-first/01-ranked/01-ranked.gpkg"
+  sample="$PWD/work/russia-qa.41vpxW/rank-drops.geojson"
+  sudo systemd-run --unit=river-range-russia-large --service-type=exec --collect \
+    --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+    -p Nice=15 -p IOSchedulingClass=idle -p CPUQuota=150% \
+    -p MemoryHigh=65% -p MemoryMax=80% \
+    /bin/bash "$PWD/git/deploy/russia-large.sh" "$run" "$src" "$fine" "$sample"
+  printf '\nКаталог: %s\nЖурнал: sudo journalctl -fu river-range-russia-large.service\n' "$run"
+)
+```
+
+Команда сохраняет отдельный результат на NOD, не заменяет L08 и не
+публикует карту. Дождитесь сообщения «КРУПНЫЙ ПРОХОД И СВЕРКА ГОТОВЫ».
+Сверка записывается в `compare.geojson`; присылайте итоговые строки
+из журнала. Статус `continuous_in_coarse` проверяет непрерывность того же
+OSM way, а не все слияния. Чукотские линии, реально пересекающие 180-й
+меридиан, по-прежнему проходят отдельно и не считаются исправленными.
+Ранги крупного прогона ещё нужно проверить перед публикацией.
