@@ -75,3 +75,62 @@ MemoryMax 75% ограничивает всю задачу, а не только
 На всероссийском обзоре оставляем только опорные реки и крупнейшие города.
 Мелкая сеть и подписи должны добавляться при приближении. Версия стиля
 не должна менять уже извлечённую геометрию или результаты ранжирования.
+
+## Первый ранговый проход по четырём регионам
+
+После извлечения сети на exje-bkp были подтверждены 1 412 576 линий и
+четыре исправленных слоя HydroBASINS L08: EU, SI, AS, AR. Ниже запуск
+для имеющегося `work/russia-extract.k1IV95/waterways.gpkg`.
+Предварительная проверка откроет все четыре слоя и проверит отсутствие
+повторяющихся идентификаторов бассейнов. Она не пересекает все российские
+линии заранее; покрытие проверяется в самом расчёте.
+
+```bash
+(
+  set -euo pipefail
+  test "$(hostname -s)" = exje-bkp
+  test "$(id -un)" = uralla
+  mountpoint -q /mnt/nod
+  cd /mnt/nod/river-range
+  git -C git pull --ff-only origin main
+
+  src="$PWD/work/russia-extract.k1IV95/waterways.gpkg"
+  run="$PWD/work/releases/russia-lev08-first"
+  test -s "$src"
+  py="$PWD/work/quality-venv/bin/python"
+  [[ -x "$py" ]] || py=/usr/bin/python3
+  args=("$src" --layer waterways --runtime-dir "$PWD/work/runtime"
+        --offline --rank-only --output "$run")
+  for region in eu si as ar; do
+    b="$PWD/work/data/static/hydrobasins-${region}-lev08-valid.gpkg"
+    test -s "$b" || { echo "Не найден: $b" >&2; exit 1; }
+    args+=(--basins "$b")
+  done
+
+  "$py" "$PWD/git/water_print_pipeline.py" "${args[@]}" --check-only
+  sudo systemd-run --unit=river-range-russia-rank --service-type=exec --collect \
+    --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+    -p Nice=15 -p IOSchedulingClass=idle -p CPUQuota=150% \
+    -p MemoryHigh=60% -p MemoryMax=75% \
+    "$py" -u "$PWD/git/water_print_pipeline.py" "${args[@]}"
+  printf '\nЖурнал: sudo journalctl -fu river-range-russia-rank.service\n'
+  printf 'Сводка после завершения: %s/rank-pass-summary.json\n' "$run"
+)
+```
+
+Это черновое ранжирование, без печатного объединения, упрощения и
+публикации карты. Движок ранжирует внутри суббассейнов, а не помещает
+общероссийскую сеть в единый граф. В памяти всё ещё есть общие структуры,
+поэтому ограничение процесса сохраняем. После снижения лимита или сбоя
+готовые этапы сохраняются; можно повторить ту же команду с теми же
+версиями скрипта и входов. В изменённом наборе данных используйте новый
+каталог результата.
+
+Геометрии, реально пересекающие 180-й меридиан, сохраняются в
+`01-ranked/01-ranked.gpkg`, но помечаются `antimeridian` в
+`00-input/summary.json` и таблице `basin_review`; они не присоединяются
+к случайному бассейну в плоском представлении. Их отображение проверяем
+отдельно до выпуска. Прочие линии без покрытия также остаются в отчёте.
+
+Для проверки присылайте только сводку из `rank-pass-summary.json`
+(разделы `input_summary.basin_review` и `ranking`), а не большой GeoPackage.
