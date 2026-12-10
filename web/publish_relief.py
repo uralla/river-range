@@ -10,7 +10,7 @@ import numpy as np
 from osgeo import gdal, osr
 
 BOUNDS = (57.13, 54.08, 57.96, 54.71)
-MAX_ALPHA = 76
+MAX_ALPHA = 88
 CREDIT = """produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved
 
 Организации, отвечающие за программу Copernicus в силу закона или по поручению, не несут ответственности за использование Copernicus WorldDEM-30.
