@@ -30,6 +30,7 @@ def extract(source, output):
         work = Path(tmp)
         filtered = work / "waterways.osm.pbf"
         gpkg = work / "waterways.gpkg"
+        print("1/2: извлекаю водотоки из OSM PBF", flush=True)
         # osmium keeps the nodes referenced by each matching way.
         subprocess.run(
             ["osmium", "tags-filter", str(source), "w/waterway=" + ",".join(WATERWAYS),
@@ -38,6 +39,7 @@ def extract(source, output):
         )
         if version != source_version(source):
             raise ValueError("OSM-дамп изменился во время чтения. Повторите после загрузки.")
+        print("2/2: записываю линии и индекс в GeoPackage", flush=True)
         predicate = "waterway IN (" + ", ".join(f"'{kind}'" for kind in WATERWAYS) + ")"
         subprocess.run(
             ["ogr2ogr", "--config", "CPL_TMPDIR", str(work), "-f", "GPKG",

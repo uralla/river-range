@@ -1,0 +1,77 @@
+# Первый фоновый прогон по России на exje-bkp
+
+Тяжёлую подготовку данных отделяем от оформления карты. Первый запуск извлекает
+из уже скачанного Garmin-дампа все водотоки в отдельный GeoPackage на NOD.
+Дамп читается без изменений; прежние выпуски, HTTP-каталог и сервис карты
+не затронуты. На стороне Garmin не нужно скачивать или копировать PBF заново.
+
+На **exje-bkp** от пользователя **uralla**:
+
+```bash
+(
+  set -euo pipefail
+  test "$(hostname -s)" = exje-bkp
+  test "$(id -un)" = uralla
+  mountpoint -q /mnt/nod
+  cd /mnt/nod/river-range
+  src=/mnt/nod/garmin_dev/input/russia-latest.osm.pbf
+  test -s "$src" || { echo "Не найден дамп: $src" >&2; exit 1; }
+  command -v osmium >/dev/null
+  command -v ogr2ogr >/dev/null
+  osmium fileinfo "$src" >/dev/null
+  mkdir -p work
+  free=$(df -B1 --output=avail work | awk 'NR==2 {print $1}')
+  size=$(stat -Lc %s "$src")
+  [[ "$free" =~ ^[0-9]+$ ]]
+  if (( free < 3*size + 20*1024*1024*1024 )); then
+    echo 'Не хватило запаса места для первого прогона. Ничего не запущено.' >&2
+    df -h work
+    exit 1
+  fi
+  if systemctl is-active --quiet river-range-russia-extract.service; then
+    echo 'Извлечение уже запущено.' >&2
+    exit 1
+  fi
+  git -C git pull --ff-only origin main
+  run=$(mktemp -d "$PWD/work/russia-extract.XXXXXX")
+  git -C git rev-parse HEAD > "$run/revision.txt"
+  sudo systemd-run --unit=river-range-russia-extract --service-type=exec --collect \
+    --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+    -p Nice=15 -p IOSchedulingClass=idle -p CPUQuota=150% \
+    -p MemoryHigh=60% -p MemoryMax=75% \
+    /usr/bin/python3 -u "$PWD/git/extract_waterways.py" "$src" "$run/waterways.gpkg"
+  printf '\nИтоговый файл: %s/waterways.gpkg\n' "$run"
+  printf 'Журнал: sudo journalctl -fu river-range-russia-extract.service\n'
+)
+```
+
+[Временный сервис systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html)
+продолжает работу после выхода из SSH, но не переживает перезагрузку.
+`sudo` запускает сервис, а процесс извлечения работает от `uralla`.
+CPUQuota 150% означает ограничение до полутора ядер по времени CPU,
+MemoryMax 75% ограничивает всю задачу, а не только процесс Python.
+Дисковая проверка использует консервативный начальный запас (три размера
+исходного PBF плюс 20 ГиБ), а не прогноз фактического размера.
+
+Журнал: `sudo journalctl -fu river-range-russia-extract.service`.
+`Ctrl+C` закрывает просмотр журнала, не останавливая извлечение.
+Для остановки самого процесса: `sudo systemctl stop river-range-russia-extract.service`.
+Наличие готового `waterways.gpkg` в выведенном каталоге и путь к нему
+в журнале означают, что извлечение завершилось. Старые результаты не заменяются.
+
+## После извлечения
+
+1. Снять число линий, размер GeoPackage, свободное место и доступную RAM.
+2. Собрать покрытие HydroBASINS нужных регионов одного уровня; проверить,
+   какие линии остались за границами полигонов. Не считать непокрытые зоны
+   как один бассейн.
+3. Оценить нагрузку на нескольких бассейнах разного размера и разнести
+   расчёт по бассейнам, если общий прогон не укладывается в память.
+   Не вырезать территории прямоугольниками до расчёта ранга: это создаёт
+   искусственные обрывы на границах. Ранжирование и тайлы — отдельные шаги.
+4. Собрать отдельный выпуск и проверить контрольные слияния, не переключая
+   рабочую карту автоматически.
+
+На всероссийском обзоре оставляем только опорные реки и крупнейшие города.
+Мелкая сеть и подписи должны добавляться при приближении. Версия стиля
+не должна менять уже извлечённую геометрию или результаты ранжирования.
