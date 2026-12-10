@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Реки Южного Урала · River Range</title>
   <link rel="stylesheet" href="assets/maplibre-gl.css">
-  <link rel="stylesheet" href="map.css">
+  <link rel="stylesheet" href="map.css?v=4">
   <script defer src="assets/maplibre-gl.js"></script>
-  <script defer src="map.js?v=3"></script>
+  <script defer src="map.js?v=4"></script>
 </head>
 <body>
   <header>
@@ -25,7 +25,8 @@
     <div id="map" aria-label="Карта речной сети"></div>
     <aside><p id="status" role="status">Загружаю выпуск…</p>
       <p>Толщина линии: ранг. Нажмите на реку, чтобы увидеть её данные.</p>
-      <p class="attribution">Данные: <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a></p>
+      <p id="basin-legend" hidden aria-label="Цвета крупных бассейнов"></p>
+      <p class="attribution">Данные: <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a><span id="hydro-credit" hidden> · <a href="https://www.hydrosheds.org/products/hydrobasins">HydroBASINS</a></span></p>
     </aside>
   </main>
 </body>

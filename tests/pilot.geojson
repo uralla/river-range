@@ -7,7 +7,7 @@
         "name": "Белая",
         "waterway": "river",
         "river_index": 9,
-        "basin_id": "10001",
+        "basin_id": "2080320990",
         "osm_id": "123"
       },
       "geometry": {
@@ -38,7 +38,7 @@
         "name": "Приток",
         "waterway": "river",
         "river_index": 4,
-        "basin_id": "10002",
+        "basin_id": "2080296300",
         "osm_id": "124"
       },
       "geometry": {
@@ -94,7 +94,7 @@
         "name": "Белая",
         "waterway": "river",
         "river_index": 1,
-        "basin_id": "10002",
+        "basin_id": "2080320540",
         "osm_id": "123"
       },
       "geometry": {

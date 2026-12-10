@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 VERSION = "5.24.1"
 INTEGRITY = "HyiYBwtsbk3L1n1EPLJHWqdoyMiF80n7tEYXFZyu2m1TjvaNx6KMLiFeDdmszt1/mq2zvsR1TJuX/NMu5BonXQ=="
 NUMERIC = ("river_index", "raw_index", "upstream_unique_km", "length_m")
-TEXT_FIELDS = ("name", "waterway", "basin_id", "osm_id", "rank_status", "braid_id")
+TEXT_FIELDS = ("name", "waterway", "basin_id", "osm_id", "rank_status", "braid_id", "macro_basin")
 ASSETS = {"maplibre-gl.js": "dist/maplibre-gl.js",
           "maplibre-gl.css": "dist/maplibre-gl.css", "LICENSE.txt": "LICENSE.txt"}
 LAYERS = {"main": {"minzoom": 5}, "tributaries": {"minzoom": 8},
@@ -77,6 +77,8 @@ def build(args):
     bounds = args.bbox or list(extent)
     if not all(map(math.isfinite, bounds)) or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
         raise ValueError("Нет непустых границ слоя")
+    macro_lookup = json.loads((HERE.parent / "data-reference/south-ural-display-basins.json").read_text())["assignments"]
+    used_groups = set()
     args.root.mkdir(parents=True, exist_ok=True)
     releases = args.root / "river-tiles"
     releases.mkdir(exist_ok=True)
@@ -140,8 +142,12 @@ def build(args):
                     number = row[column]
                     if number is not None and math.isfinite(number):
                         f.SetField(column, float(number))
+            group = macro_lookup.get(str(row["basin_id"])) if "basin_id" in fields else None
+            if group:
+                f.SetField("macro_basin", group)
+                used_groups.add(group)
             for column in TEXT_FIELDS:
-                if column in fields and row[column] is not None:
+                if column != "macro_basin" and column in fields and row[column] is not None:
                     f.SetField(column, str(row[column]))
                     has_basin |= column == "basin_id" and str(row[column]) != ""
             f.SetGeometry(geom)
@@ -164,7 +170,7 @@ def build(args):
             raise ValueError("GDAL не создал ни одного тайла")
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
-                "features": totals, "hasBasin": has_basin}
+                "features": totals, "hasBasin": has_basin, "macroBasins": sorted(used_groups)}
         if audit is not None:
             meta["audit_points"] = len(audit["features"])
             (tiles / "audit.geojson").write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False), encoding="utf-8")

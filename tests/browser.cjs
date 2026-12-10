@@ -16,8 +16,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await p.waitForFunction(() => map.loaded() && map.queryRenderedFeatures({layers:["river-main"]}).length > 0);
     await p.evaluate(() => map.jumpTo({center:[56.62,54.55], zoom:7}));
     await p.waitForFunction(() => map.loaded() && [1,9].every(rank => map.queryRenderedFeatures({layers:["river-main"]}).some(f => f.properties.name === "Белая" && f.properties.river_index === rank)));
+    assert.equal(await p.evaluate(() => new Set(map.queryRenderedFeatures({layers:["river-main"]})
+      .filter(f => f.properties.name === "Белая").map(f => f.properties.macro_basin)).size), 1);
     await p.locator("#basins").check();
-    assert.equal(await p.evaluate(() => map.getPaintProperty("river-main","line-color")[0]), "case");
+    await p.locator("#basin-legend").getByText("Белая", {exact:true}).waitFor();
+    assert.equal(await p.evaluate(() => map.getPaintProperty("river-main","line-color")[0]), "match");
     await p.locator("#basins").uncheck();
     const pt = await p.evaluate(() => {
       const px = map.project([56.5, 54.5]);

@@ -2,7 +2,8 @@
 
 const $ = id => document.getElementById(id);
 const status = $("status");
-const colors = ["#00687f", "#9b4b22", "#6750a4", "#1a7251", "#a83e6f", "#3555a2", "#785416"];
+const riverColor = "#00687f";
+const macro = {belaya:["Белая","#176b87"], kama:["Кама","#357858"], ural:["Урал","#925e35"], other:["Прочие / не определены","#75838a"]};
 const safeRelease = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const rank = ["coalesce", ["to-number", ["get", "river_index"], 0], 0];
 const names = {river: "река", stream: "ручей", canal: "канал", ditch: "канава", drain: "дренаж"};
@@ -53,12 +54,12 @@ async function start() {
     params.set("release", $("release").value);
     params.set("compare", [...$("release").options].map(option => option.value).join(","));
     if ($("all").checked) params.set("all", "1"); else params.delete("all");
-    if ($("basins").checked) params.set("basins", "1"); else params.delete("basins");
+    if (!$("basins").disabled) params.set("basins", $("basins").checked ? "1" : "0");
     location.search = params.toString();
   };
   $("all").checked = params.get("all") === "1";
-  $("basins").checked = params.get("basins") === "1" && current.hasBasin;
-  $("basins").disabled = !current.hasBasin;
+  $("basins").disabled = !current.macroBasins?.length;
+  $("basins").checked = !$("basins").disabled && params.get("basins") !== "0";
   const extent = [[current.bounds[0], current.bounds[1]], [current.bounds[2], current.bounds[3]]];
   map = new maplibregl.Map({
     container: "map", attributionControl: false, bounds: extent, fitBoundsOptions: {padding: 48, maxZoom: 12},
@@ -86,15 +87,22 @@ async function start() {
     add("normal", 5);
     // MapLibre underzooms no vector tiles. "Все ранги" instead zooms into the first
     // level where all of them exist, and holds the map there while selected.
-    const basinColor = ["match", ["%", ["to-number", ["get", "basin_id"], 0], colors.length],
-      ...colors.flatMap((c, i) => [i, c]), colors[0]];
-    const color = current.hasBasin ? ["case",
-      ["==", ["to-number", ["get", "basin_id"], 0], 0], "#587787", basinColor] : colors[0];
+    const color = ["match", ["coalesce", ["get", "macro_basin"], "other"],
+      ...Object.entries(macro).flatMap(([key, [, col]]) => [key, col]), macro.other[1]];
+    for (const key of ["belaya", "kama", "ural", "other"]) {
+      if (key !== "other" && !current.macroBasins?.includes(key)) continue;
+      const item = document.createElement("span");
+      const swatch = document.createElement("i");
+      swatch.style.backgroundColor = macro[key][1];
+      item.append(swatch, macro[key][0]);
+      $("basin-legend").append(item);
+    }
+    $("hydro-credit").hidden = !current.macroBasins?.length;
     for (const [layer, minzoom] of Object.entries(current.layers).sort((a,b) => b[1]-a[1])) {
       const id = "river-" + layer;
       ids.push(id);
       map.addLayer({id, type:"line", source:"normal", "source-layer":layer, minzoom,
-        paint: {"line-color": $("basins").checked ? color : colors[0],
+        paint: {"line-color": $("basins").checked ? color : riverColor,
           "line-width": ["interpolate", ["linear"], rank, 0, 1, 1, 1.2, 4, 1.65, 7, 2.5, 11, 3.8, 18, 5.5],
           "line-opacity": .88}, layout: {"line-cap": "round", "line-join": "round"}});
       map.addLayer({id: id + "-name", type:"symbol", source:"normal", "source-layer":layer,
@@ -104,8 +112,10 @@ async function start() {
         paint: {"text-color":"#184655", "text-halo-color":"#ecf1e7", "text-halo-width":1.5}});
     }
     $("basins").onchange = () => {
-      for (const id of ids) map.setPaintProperty(id, "line-color", $("basins").checked ? color : colors[0]);
+      for (const id of ids) map.setPaintProperty(id, "line-color", $("basins").checked ? color : riverColor);
+      $("basin-legend").hidden = !$("basins").checked;
     };
+    $("basins").onchange();
     $("all").onchange = () => map.setMinZoom($("all").checked ? 11 : 5);
     $("all").onchange();
     $("reset").onclick = () => { $("all").checked = false; $("all").onchange(); popup?.remove(); fit(); };
@@ -124,7 +134,7 @@ async function start() {
         }});
         map.addLayer({id:auditLayer, type:"circle", source:"audit", minzoom:6,
           paint:{"circle-radius":["interpolate",["linear"],["zoom"],6,3,11,5,15,7],
-            "circle-color":["case",["==",["get","evidence"],"same_directed_osm_way"],"#8653a3","#b7520a"],
+            "circle-color":["case",["in",["get","evidence"],["literal",["same_directed_osm_way","same_directed_osm_way_latent"]]],"#8653a3","#b7520a"],
             "circle-stroke-color":"#fff", "circle-stroke-width":1.2}});
         $("audit").onchange = () => {
           map.setLayoutProperty(auditLayer, "visibility", $("audit").checked ? "visible" : "none");
@@ -154,16 +164,18 @@ async function start() {
         show(item.geometry.coordinates, "Расхождение в исходном расчёте", [
           ...incoming.map(edge => "Вход: " + line(edge)),
           ...(p.outgoing ? ["Выход: " + line(p.outgoing)] : []),
-          p.evidence === "same_directed_osm_way" ? "Направление подтверждено исходной линией OSM." : "Требует проверки.",
+          String(p.evidence).startsWith("same_directed_osm_way") ? "Направление подтверждено исходной линией OSM." : "Требует проверки.",
+          ...(p.kind === "cross_basin_latent_reset" ? ["Исходно ранг одинаков с обеих сторон: предыдущий разрыв уже сбросил накопление."] : []),
           "Текущий ранг можно проверить по самой линии, отключив точки."
         ]);
         return;
       }
       const p = feature.properties;
       const lines = [
-        `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${p.basin_id || "нет"}`,
+        `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${p.macro_basin ? macro[p.macro_basin]?.[0] || "не определён" : "не определён"}`,
         `Слой: ${names[p.waterway] || p.waterway || "нет"} · OSM ID: ${p.osm_id || "нет"}`
       ];
+      if (p.basin_id) lines.push(`Суббассейн: ${p.basin_id}`);
       if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);
       if (p.upstream_unique_km != null) lines.push(`Сеть выше по течению: ${p.upstream_unique_km.toFixed(3)} км`);
       if (p.length_m != null) lines.push(`Длина сегмента: ${p.length_m.toFixed(1)} м`);

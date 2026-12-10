@@ -13,3 +13,7 @@ aside {position:absolute; bottom:1.55rem; left:.6rem; width:min(21rem,calc(100% 
 #status {font-weight:650}
 .attribution {font-size:.73rem}
 .maplibregl-popup-content {max-width:19rem; color:#172f34}
+
+#basin-legend:not([hidden]) {display:flex; flex-wrap:wrap; gap:.3rem .6rem}
+#basin-legend span {white-space:nowrap}
+#basin-legend i {display:inline-block; width:.6rem; height:.6rem; border-radius:50%; margin-right:.25rem}

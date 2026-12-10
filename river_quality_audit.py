@@ -92,7 +92,7 @@ def run(file):
         if len(ins) != 1 or len(outs) != 1:
             continue
         a, b = ins[0], outs[0]
-        if a.end != b.start and a.basin != b.basin and a.rank > b.rank:
+        if a.end != b.start and a.basin != b.basin and a.rank >= b.rank:
             candidates.append((way, point, a, b))
     wanted = {way for way, *_ in candidates}
     source = defaultdict(list)
@@ -100,7 +100,7 @@ def run(file):
         way = f["osm_id"]
         if way in wanted:
             source[way].extend(lines(f.GetGeometryRef()))
-    counts, features = Counter(), []
+    counts, features, verified, latent = Counter(), [], [], {}
     for way, point, a, b in candidates:
         node_counts = tuple(map(len, (*by_node[a.end], *by_node[b.start])))
         if node_counts != (1, 0, 0, 1):
@@ -112,11 +112,36 @@ def run(file):
             evidence = "review_raw_direction"
         else:
             evidence = "same_directed_osm_way"
+        if a.rank == b.rank:
+            if evidence == "same_directed_osm_way":
+                latent[a.end, way] = (b, point, a)
+            continue
+        if evidence == "same_directed_osm_way":
+            verified.append((b.start, way))
         counts[evidence] += 1
         features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": point},
                          "properties": {"kind": "cross_basin_rank_drop", "evidence": evidence,
                                         "rank_drop": a.rank-b.rank, "incoming": [info(a)],
                                         "outgoing": info(b)}})
+    # A previous cut can leave the next cut at 1 → 1, hiding the second reset.
+    # Follow the same directed OSM way only from a proved earlier drop.
+    visited = set()
+    while verified:
+        node, way = verified.pop()
+        if (node, way) in visited:
+            continue
+        visited.add((node, way))
+        local = [e for e in by_node[node][1] if e.way == way]
+        if len(local) == 1:
+            verified.append((local[0].end, way))
+        elif not by_node[node][1] and (node, way) in latent:
+            b, point, a = latent[node, way]
+            evidence = "same_directed_osm_way_latent"
+            counts[evidence] += 1
+            features.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": point},
+                             "properties": {"kind": "cross_basin_latent_reset", "evidence": evidence,
+                                            "rank_drop": 0, "incoming": [info(a)], "outgoing": info(b)}})
+            verified.append((b.start, way))
     for ins, outs in by_node.values():
         if len(ins) < 2 or len(outs) != 1 or outs[0].rank >= max(x.rank for x in ins):
             continue
@@ -141,7 +166,7 @@ def make_trial(catalog, report):
     trials = []
     for f in report["features"]:
         props = f["properties"]
-        if props["evidence"] != "same_directed_osm_way":
+        if props["evidence"] not in ("same_directed_osm_way", "same_directed_osm_way_latent"):
             continue
         a = props["incoming"][0]
         at = f["geometry"]["coordinates"]
@@ -153,8 +178,43 @@ def make_trial(catalog, report):
                        "name": a["name"] or "Без названия", "reference": None,
                        "checks": [{"kind": "confirmed_continuation", "coordinates": at,
                                    "osm_way_id": a["osm_way_id"],
-                                   "evidence": "automated_trial_same_directed_osm_way"}]})
+                                   "evidence": "automated_trial_" + props["evidence"]}]})
     return {**catalog, "experimental": True, "rivers": [*catalog["rivers"], *trials]}
+
+
+
+def make_sample(report):
+    """Keep Inzer/Sim and Belaya/Nugush controls, then sample distinct rivers."""
+    points = [f for f in report["features"] if
+              f["properties"]["evidence"].startswith("same_directed_osm_way")]
+    def incoming(f):
+        return f["properties"]["incoming"][0]
+    sample = []
+    for way, xy in [
+        ("34561443", (56.512359, 54.504045)),
+        ("34561443", (56.512500, 54.509444)),
+        ("34561443", (56.512798, 54.512576)),
+        ("27993482", (55.994954, 53.075000)),
+        ("28350907", (56.061196, 53.066477)),
+    ]:
+        choices = [f for f in points if str(incoming(f)["osm_way_id"]) == way]
+        if choices:
+            point = min(choices, key=lambda f: math.dist(f["geometry"]["coordinates"], xy))
+            if point not in sample and math.dist(point["geometry"]["coordinates"], xy) < .0001:
+                sample.append(point)
+    names = {incoming(f)["name"] for f in sample}
+    other = []
+    for f in points:
+        name = incoming(f)["name"]
+        if name and name not in names:
+            names.add(name)
+            other.append(f)
+    count = min(10 - len(sample), len(other))
+    if count == 1:
+        sample.append(other[0])
+    elif count > 1:
+        sample.extend(other[i * (len(other)-1) // (count-1)] for i in range(count))
+    return {"type": "FeatureCollection", "features": sample}
 
 
 def save_json(path, data):
@@ -167,18 +227,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("report", type=Path, help="Новый файл GeoJSON, не перезаписывается")
+    parser.add_argument("--sample", type=Path, help="Отдельный GeoJSON для карты, не более 10 точек")
     parser.add_argument("--trial-catalog", type=Path, help="Справочник только для отдельного пробного пересчёта")
     parser.add_argument("--catalog", type=Path,
                         default=Path(__file__).with_name("data-reference")/"south-ural-rivers.json")
     args = parser.parse_args()
     try:
         report = run(args.source)
+        paths = [p for p in (args.report, args.trial_catalog, args.sample) if p is not None]
+        if len({p.resolve() for p in paths}) != len(paths):
+            raise ValueError("У отчёта, пробного справочника и выборки должны быть разные пути")
+        for path in paths:
+            if path.exists():
+                raise FileExistsError(path)
         trial = None
         if args.trial_catalog:
             trial = make_trial(json.loads(args.catalog.read_text(encoding="utf-8")), report)
-            if args.trial_catalog.exists() or args.trial_catalog.resolve() == args.report.resolve():
-                raise FileExistsError(args.trial_catalog)
         save_json(args.report, report)
+        if args.sample is not None:
+            save_json(args.sample, make_sample(report))
         if trial is not None:
             save_json(args.trial_catalog, trial)
         print(json.dumps(report["summary"], ensure_ascii=False))
