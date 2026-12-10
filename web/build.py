@@ -18,6 +18,8 @@ from urllib.request import urlopen
 
 from osgeo import ogr, osr
 
+from scale_sample import sample
+
 HERE = Path(__file__).resolve().parent
 VERSION = "5.24.1"
 INTEGRITY = "HyiYBwtsbk3L1n1EPLJHWqdoyMiF80n7tEYXFZyu2m1TjvaNx6KMLiFeDdmszt1/mq2zvsR1TJuX/NMu5BonXQ=="
@@ -88,10 +90,11 @@ def build(args):
     if args.no_activate and not (args.root / "current.json").is_file():
         raise ValueError("Для отдельного кандидата сначала нужен действующий выпуск")
     audit = None
-    if args.audit:
-        if args.audit.stat().st_size > 16 * 1024 * 1024:
+    audit_path = args.scale_audit or args.audit
+    if audit_path:
+        if audit_path.stat().st_size > 16 * 1024 * 1024:
             raise ValueError("Отчёт больше 16 МиБ")
-        audit = json.loads(args.audit.read_text(encoding="utf-8"))
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
         if not isinstance(audit, dict) or audit.get("type") != "FeatureCollection" or not isinstance(audit.get("features"), list):
             raise ValueError("Ожидается отчёт river_quality_audit.py в формате GeoJSON")
         for f in audit["features"]:
@@ -104,6 +107,8 @@ def build(args):
                 not (-180 <= xy[0] <= 180 and -90 <= xy[1] <= 90) or
                 not isinstance(f.get("properties"), dict)):
                 raise ValueError("Отчёт должен содержать только точки с корректными координатами")
+    if args.scale_audit:
+        audit = {"type": "FeatureCollection", "features": sample(audit["features"])}
     # Staging is a private sibling of the served directory, on the same filesystem.
     with tempfile.TemporaryDirectory(prefix=".map-build-", dir=args.root.parent) as temp:
         temp = Path(temp)
@@ -172,6 +177,8 @@ def build(args):
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
                 "features": totals, "hasBasin": has_basin, "macroBasins": sorted(used_groups)}
         if audit is not None:
+            if args.scale_audit:
+                meta["audit_kind"] = "basin-scales"
             meta["audit_points"] = len(audit["features"])
             (tiles / "audit.geojson").write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         (tiles / "manifest.json").write_text(json.dumps(meta) + "\n")
@@ -209,7 +216,9 @@ def main():
     parser.add_argument("--layer", required=True)
     parser.add_argument("--root", required=True, type=Path, help="Отдельный HTTP-каталог")
     parser.add_argument("--release", required=True, help="Новый идентификатор выпуска")
-    parser.add_argument("--audit", type=Path, help="GeoJSON с точками исходных расхождений")
+    audit_args = parser.add_mutually_exclusive_group()
+    audit_args.add_argument("--scale-audit", type=Path, help="Сверка масштабов: отобрать до десяти точек")
+    audit_args.add_argument("--audit", type=Path, help="GeoJSON с точками исходных расхождений")
     parser.add_argument("--no-activate", action="store_true", help="Не менять активный выпуск")
     parser.add_argument("--maxzoom", type=int, choices=range(11, 15), default=13)
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),
@@ -217,6 +226,8 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.release):
         parser.error("Неподходящий идентификатор выпуска")
+    if args.scale_audit and not args.no_activate:
+        parser.error("--scale-audit публикуется только как отдельный выпуск: нужен --no-activate")
     if args.bbox:
         w, s, e, n = args.bbox
         if not (-180 <= w < e <= 180 and -85 <= s < n <= 85):

@@ -17,3 +17,7 @@ aside {position:absolute; bottom:1.55rem; left:.6rem; width:min(21rem,calc(100% 
 #basin-legend:not([hidden]) {display:flex; flex-wrap:wrap; gap:.3rem .6rem}
 #basin-legend span {white-space:nowrap}
 #basin-legend i {display:inline-block; width:.6rem; height:.6rem; border-radius:50%; margin-right:.25rem}
+
+.scale-clear {color:#11685d; font-weight:650}
+.scale-review {color:#995119; font-weight:650}
+#scale-checks {max-width: min(17rem, 70vw)}

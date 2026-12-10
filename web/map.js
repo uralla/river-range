@@ -35,6 +35,25 @@ function show(where, title, lines) {
   popup = new maplibregl.Popup({maxWidth: "19rem"}).setLngLat(where)
     .setDOMContent(pointDetails(title, lines)).addTo(map);
 }
+const scaleStatus = {
+  continuous_in_coarse: "Крупный расчёт подтвердил непрерывность.",
+  review_cycle_or_braid: "Требует проверки: возможная петля или рукава.",
+  review_coarse_not_joined: "Требует проверки: участки не соединены.",
+  review_coarse_rank_or_length_drop: "Требует проверки: падает ранг или накопленная длина.",
+  no_coarse_match: "Требует проверки: нет совпадения в крупном расчёте.",
+  ambiguous_coarse_match: "Требует проверки: найдено несколько совпадений."
+};
+function showScale(item, index) {
+  const p = item.properties;
+  const a = p.incoming[0], b = p.outgoing;
+  const transition = (left, right) => `${left?.rank ?? "нет данных"} → ${right?.rank ?? "нет данных"}`;
+  show(item.geometry.coordinates, `${index+1}. ${b.name || "Без названия"}`, [
+    `По суббассейнам: ${transition(a, b)}`,
+    `По крупному бассейну: ${transition(p.coarse_upstream, p.coarse_downstream)}`,
+    scaleStatus[p.basin_scale_check] || "Требует проверки.",
+    `OSM way: ${b.osm_way_id || "нет"} · ${item.geometry.coordinates.slice().reverse().map(v => v.toFixed(5)).join(", ")}`
+  ]);
+}
 function fit() { map.fitBounds(current.bounds, {padding: 48, maxZoom: 12, duration: 0}); }
 
 async function start() {
@@ -121,6 +140,7 @@ async function start() {
     $("reset").onclick = () => { $("all").checked = false; $("all").onchange(); popup?.remove(); fit(); };
     let auditPoints = [];
     const auditLayer = "audit-points";
+    const scaleAudit = current.audit_kind === "basin-scales";
     if (current.audit_points > 0) {
       try {
         const data = await json(`river-tiles/${current.release}/audit.geojson`);
@@ -129,13 +149,32 @@ async function start() {
         map.addSource("audit", {type:"geojson", data:{
           type:"FeatureCollection", features:auditPoints.map((f, index) => ({
             type: "Feature", geometry:f.geometry,
-            properties:{index, evidence:f.properties.evidence || ""}
+            properties:{index, evidence:f.properties.evidence || "",
+              scaleStatus:f.properties.basin_scale_check || ""}
           }))
         }});
         map.addLayer({id:auditLayer, type:"circle", source:"audit", minzoom:6,
           paint:{"circle-radius":["interpolate",["linear"],["zoom"],6,3,11,5,15,7],
-            "circle-color":["case",["in",["get","evidence"],["literal",["same_directed_osm_way","same_directed_osm_way_latent"]]],"#8653a3","#b7520a"],
+            "circle-color":scaleAudit ?
+              ["match",["get","scaleStatus"],"continuous_in_coarse","#11685d","#b7520a"] :
+              ["case",["in",["get","evidence"],["literal",["same_directed_osm_way","same_directed_osm_way_latent"]]],"#8653a3","#b7520a"],
             "circle-stroke-color":"#fff", "circle-stroke-width":1.2}});
+        if (scaleAudit) {
+          $("scale-control").hidden = false;
+          $("scale-legend").hidden = false;
+          const select = $("scale-checks");
+          auditPoints.forEach(({properties:p}, i) => select.add(new Option(
+            `${i+1}. ${p.outgoing.name || "Без названия"}${p.basin_scale_check === "continuous_in_coarse" ? "" : " · проверить"}`, i)));
+          select.onchange = () => {
+            if (select.value === "") return;
+            const index = Number(select.value);
+            const item = auditPoints[index];
+            $("audit").checked = true;
+            $("audit").onchange();
+            map.jumpTo({center:item.geometry.coordinates, zoom:13});
+            showScale(item, index);
+          };
+        }
         $("audit").onchange = () => {
           map.setLayoutProperty(auditLayer, "visibility", $("audit").checked ? "visible" : "none");
           popup?.remove();
@@ -156,8 +195,14 @@ async function start() {
       const feature = map.queryRenderedFeatures([[x-5,y-5],[x+5,y+5]], {layers:hitLayers()})[0];
       if (!feature) return;
       if (feature.layer.id === auditLayer) {
-        const item = auditPoints[Number(feature.properties.index)];
+        const index = Number(feature.properties.index);
+        const item = auditPoints[index];
         if (!item) return;
+        if (scaleAudit) {
+          $("scale-checks").value = String(index);
+          showScale(item, index);
+          return;
+        }
         const p = item.properties;
         const line = edge => `${edge.name || "Без названия"}: ранг ${edge.rank ?? "нет"}, ${edge.network_km == null ? "длина не указана" : Number(edge.network_km).toFixed(2) + " км сети"} · OSM ${edge.osm_way_id || "нет"}`;
         const incoming = Array.isArray(p.incoming) ? p.incoming : [];
@@ -185,7 +230,7 @@ async function start() {
       show(e.lngLat, p.name || "Без названия", lines);
     });
     if (!current.audit_points || map.getLayer(auditLayer)) {
-      message(`Выпуск: ${current.release}${current.hasBasin ? "" : " · без бассейнов"}${current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
+      message(`Выпуск: ${current.release}${scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
     }
   });
   try {
