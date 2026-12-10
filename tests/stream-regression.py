@@ -16,13 +16,17 @@ def main():
         work = Path(work)
         sys.path.insert(0, str(extract_code(work)))
         from gpkg_io import Writer
+        from prepare_input import read_tags
+        raw_tags = '"ref:local"=>"A\nB\tC ' + r'\"D\" E\\F' + '","intermittent"=>"yes"'
+        assert read_tags(raw_tags) == {"ref:local": 'A\nB\tC "D" E\\F', "intermittent": "yes"}
+        assert read_tags('{"intermittent":"yes"}') == {"intermittent": "yes"}
         baselines = []
         for include_streams in (False, True):
             raw = work / f"{include_streams}.gpkg"
             w = Writer(raw)
             w.layer("waterways",[("osm_id","TEXT"),("name","TEXT"),("waterway","TEXT"),
                                  ("intermittent","TEXT"),("other_tags","TEXT")])
-            w.put("waterways", [(57.99,54),(57.995,54),(58,54)], ["11","Река","river",None,'"intermittent"=>"yes"'])
+            w.put("waterways", [(57.99,54),(57.995,54),(58,54)], ["11","Река","river",None,raw_tags])
             w.put("waterways", [(58,54),(58.01,54)], ["12","Река","river","no",None])
             if include_streams:
                 # The long tributary touches an interior river vertex and cannot split it or alter its rank.
