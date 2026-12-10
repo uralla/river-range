@@ -19,6 +19,7 @@ from urllib.request import urlopen
 from osgeo import ogr, osr
 
 from scale_sample import sample
+from isolation import isolated_segments
 
 HERE = Path(__file__).resolve().parent
 VERSION = "5.24.1"
@@ -70,6 +71,7 @@ def build(args):
     wgs = osr.SpatialReference()
     wgs.ImportFromEPSG(4326)
     wgs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    isolated = isolated_segments(layer, fields)
     if args.bbox:
         reverse = osr.CoordinateTransformation(wgs, srs)
         layer.SetSpatialFilterRect(*reverse.TransformBounds(*args.bbox, 21))
@@ -126,11 +128,13 @@ def build(args):
             dst = ds.CreateLayer(name, srs, ogr.wkbUnknown)
             for column in NUMERIC:
                 dst.CreateField(ogr.FieldDefn(column, ogr.OFTReal))
+            dst.CreateField(ogr.FieldDefn("isolated", ogr.OFTInteger))
             for column in TEXT_FIELDS:
                 dst.CreateField(ogr.FieldDefn(column, ogr.OFTString))
             tiers[name] = dst
         totals = dict.fromkeys(tiers, 0)
         has_basin = False
+        isolated_visible = 0
         ds.StartTransaction()
         for row in layer:
             geom = row.GetGeometryRef()
@@ -146,6 +150,9 @@ def build(args):
                 continue
             dst = tiers[tier]
             f = ogr.Feature(dst.GetLayerDefn())
+            if isolated is not None and row.GetFID() in isolated:
+                f.SetField("isolated", 1)
+                isolated_visible += 1
             for column in NUMERIC:
                 if column in fields:
                     number = row[column]
@@ -180,6 +187,8 @@ def build(args):
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
                 "features": totals, "hasBasin": has_basin, "macroBasins": sorted(used_groups)}
+        if isolated is not None:
+            meta["isolated_segments"] = isolated_visible
         if audit is not None:
             if args.scale_audit:
                 meta["audit_kind"] = "basin-scales"

@@ -24,18 +24,13 @@ const riverLabelSize = byZoom(
   19, byRank(0,12.5, 4,14, 9,15, 12,17, 14,24, 15,27, 18,29)
 );
 const labelMinRank = ["step", ["zoom"], 9, 9, 7, 10, 5, 11, 4, 12, 3, 13, 2, 14, 0];
-function shade(base, toward, weight) {
-  const part = (s, i) => parseInt(s.slice(i,i+2),16);
-  return "#" + [1,3,5].map(i => Math.round(part(base,i) * (1-weight) +
-    part(toward,i) * weight).toString(16).padStart(2,"0")).join("");
-}
 // Each stop specifies the first full-tone rank. MapLibre blends between stops
 // at fractional zooms, so no whole rank changes color in a single frame.
 const toneStops = [[6.5,15], [7.5,14], [8.5,13], [9.5,12], [10.5,11], [11.5,10]];
+const isolatedColor = "#B7E2F8";
 function rankTone(color, full) {
-  const tint = weight => shade(color,"#ecf1e7",weight);
-  return full === 10 ? byRank(0,tint(.25), 4,tint(.13), 10,color) :
-    byRank(0,tint(.30), 4,tint(.23), full-1,tint(.08), full,color);
+  return ["case", ["==", ["get","isolated"], 1], isolatedColor,
+    byRank(0,"#85D5FF", 4,"#4AC3FF", full-1,"#00AEFF", full,color)];
 }
 const riverTone = byZoom(...toneStops.flatMap(([zoom,full]) => [zoom, rankTone(riverColor,full)]));
 const macroTone = byZoom(...toneStops.flatMap(([zoom,full]) => [zoom,
@@ -378,6 +373,7 @@ async function start() {
       ];
       if (p.basin_id) lines.push(`Суббассейн: ${p.basin_id}`);
       else if (coverage) lines.push("Суббассейн: не вычислялся в этом выпуске");
+      if (p.isolated === 1) lines.push("На обоих концах нет стыков в этом расчёте.");
       if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);
       if (p.upstream_unique_km != null) lines.push(`Сеть выше по течению: ${p.upstream_unique_km.toFixed(3)} км`);
       if (p.length_m != null) lines.push(`Длина сегмента: ${p.length_m.toFixed(1)} м`);
