@@ -70,7 +70,14 @@
             "upstream_km_after": 0.344
           }
         }
-      ]
+      ],
+      "osm_reference": {
+        "relation_id": "165099",
+        "relation_version": 87,
+        "source": "https://www.openstreetmap.org/relation/165099",
+        "verification": "control_ways_are_members",
+        "coverage": "not_yet_validated"
+      }
     },
     {
       "id": "sim",
@@ -170,7 +177,14 @@
             "upstream_km_after": 0.473
           }
         }
-      ]
+      ],
+      "osm_reference": {
+        "relation_id": "2860549",
+        "relation_version": 6,
+        "source": "https://www.openstreetmap.org/relation/2860549",
+        "verification": "control_ways_are_members",
+        "coverage": "not_yet_validated"
+      }
     }
   ]
 }

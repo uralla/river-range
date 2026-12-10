@@ -109,6 +109,12 @@ def run(source, catalog, output):
                         raise ValueError(f'{way}: неизвестная проверка {check["kind"]}')
         graph = [(f,aliases.get(u,u),aliases.get(v,v),length) for f,u,v,length in edges]
         metric, _, ranks, braids, _, flags, _ = calculate(graph)
+        if catalog.get("experimental"):
+            _, _, _, _, _, before_flags, _ = calculate(edges)
+            tainted = [fid for fid, flag in flags.items()
+                       if flag != "normal" and before_flags.get(fid) != flag]
+            if tainted:
+                raise ValueError(f'Пробная связность создала новые признаки циклов: {len(tainted)}')
         for name, a, b in transitions:
             if ranks[b] < ranks[a] or metric[b] < metric[a]:
                 raise ValueError(f'{name}: ранг или накопление снизились на переходе')
@@ -157,3 +163,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
