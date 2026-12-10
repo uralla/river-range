@@ -256,7 +256,10 @@ async function addRelief(data, before, params) {
         const below = map.getStyle().layers.find(layer =>
           layer.id === before || Object.values(basinModeLayers).flat().includes(layer.id))?.id;
         map.addLayer({id:reliefLayer, type:"raster", source:reliefLayer, minzoom:8,
-          paint:{"raster-fade-duration":0}}, below);
+          paint:{
+            "raster-opacity":["interpolate",["linear"],["zoom"],8,0,10.5,1],
+            "raster-fade-duration":0
+          }}, below);
       }
       show(true);
     } catch (error) {

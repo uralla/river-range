@@ -22,6 +22,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     }
     await toggle.check();
     await p.waitForFunction(() => map.getLayer("inzer-relief") && map.isSourceLoaded("inzer-relief"));
+    const ramp = await p.evaluate(() => {
+      const field = map.style._layers["inzer-relief"]._transitionablePaint._values["raster-opacity"].value.expression;
+      return [7.95, 8, 8.5, 9.5, 10.5, 11].map(zoom => field.evaluate({zoom}));
+    });
+    assert.deepEqual(ramp, [0, 0, .2, .6, 1, 1]);
     const layers = await p.evaluate(() => map.getStyle().layers.map(l => l.id));
     assert(layers.indexOf("inzer-relief") < layers.indexOf("river-main"));
     assert((new URL(p.url())).searchParams.get("relief") === "1");
