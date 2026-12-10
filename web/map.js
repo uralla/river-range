@@ -226,6 +226,7 @@ async function addRelief(data, before, params) {
   if (!validRelief(data)) return;
   const control = $("relief-toggle");
   const credit = $("relief-credit");
+  credit.querySelector("a").textContent = typeof data.credit === "string" ? data.credit.slice(0, 100) : "Источник DEM";
   let image;
   let busy = false;
   function show(visible) {

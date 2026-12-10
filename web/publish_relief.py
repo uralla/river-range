@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish a small, subdued Copernicus GLO-30 hillshade for the Inzer pilot."""
+"""Publish a small, subdued local DEM hillshade for the Inzer pilot."""
 import argparse
 import hashlib
 import json
@@ -20,31 +20,31 @@ CREDIT = """produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © A
 """
 
 
-def publish(source, root):
+def publish(source, root, attribution=None):
     root = root.resolve()
     if not (root / "current.json").is_file():
         raise ValueError("Нужен существующий каталог карты с current.json")
     dem = gdal.Open(str(source))
     if dem is None or dem.RasterCount != 1 or dem.GetSpatialRef() is None:
-        raise ValueError("Нужен геопривязанный однослойный Copernicus GLO-30 GeoTIFF")
+        raise ValueError("Нужен геопривязанный однослойный HGT или GeoTIFF")
     raster = gdal.Warp("", dem, format="MEM", dstSRS="EPSG:3857",
                       outputBoundsSRS="EPSG:4326", outputBounds=BOUNDS,
-                      xRes=56, yRes=56, resampleAlg="bilinear",
+                      xRes=145, yRes=145, resampleAlg="bilinear",
                       outputType=gdal.GDT_Float32, dstNodata=-9999)
     z = raster.ReadAsArray()
     if np.count_nonzero(z == -9999) > .002 * z.size:
         raise ValueError("Входная модель не покрывает район пилота")
     hillshade = gdal.DEMProcessing("", raster, "hillshade", format="MEM",
                                  multiDirectional=True, computeEdges=True,
-                                 zFactor=0.58, scale=1.65)
+                                 zFactor=0.9, scale=1.65)
     pixels = hillshade.ReadAsArray()
     height, width = pixels.shape
     x = np.arange(width)
     y = np.arange(height)
     edges = np.minimum(np.minimum(x, width-1-x)[None,:],
                        np.minimum(y, height-1-y)[:,None])
-    fade = np.clip(edges / 48, 0, 1)
-    alpha = np.rint(MAX_ALPHA * np.clip((224.0-pixels)/175, 0, 1) * fade)
+    fade = np.clip(edges / 19, 0, 1)
+    alpha = np.rint(MAX_ALPHA * np.clip((205.0-pixels)/135, 0, 1) * fade)
     alpha[(pixels == 0) | (z == -9999)] = 0
 
     image = gdal.GetDriverByName("MEM").Create("", width, height, 4, gdal.GDT_Byte)
@@ -74,9 +74,18 @@ def publish(source, root):
         ds = gdal.GetDriverByName("PNG").CreateCopy(str(png), image, options=["ZLEVEL=9"])
         ds = None
         name = "inzer-relief-" + hashlib.sha256(png.read_bytes()).hexdigest()[:16] + ".png"
-        meta = {"image": name, "coordinates": coords}
+        copernicus = source.name.startswith("Copernicus_DSM_COG_10_")
+        label = "Copernicus DEM GLO-30" if copernicus else "DEM проекта OSM-Topo"
+        if attribution:
+            notice = attribution.read_text(encoding="utf-8")
+        elif copernicus:
+            notice = CREDIT
+        else:
+            notice = f"Подложка из локального DEM проекта OSM-Topo, ячейка {source.name}.\n"
+            notice += "Формат HGT сам по себе не определяет поставщика высот.\n"
+        meta = {"image": name, "coordinates": coords, "credit": label}
         (tmp / "relief.json").write_text(json.dumps(meta) + "\n", encoding="utf-8")
-        (tmp / "relief-credit.txt").write_text(CREDIT, encoding="utf-8")
+        (tmp / "relief-credit.txt").write_text(notice, encoding="utf-8")
         png.replace(root / name)
         (tmp / "relief-credit.txt").replace(root / "relief-credit.txt")
         (tmp / "relief.json").replace(root / "relief.json")
@@ -87,10 +96,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dem", type=Path)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--credit", type=Path, help="Текст атрибуции исходного DEM")
     args = parser.parse_args()
     gdal.UseExceptions()
     try:
-        publish(args.dem, args.root)
+        publish(args.dem, args.root, args.credit)
     except (OSError, RuntimeError, ValueError) as err:
         parser.exit(1, f"Подложка не обновлена: {err}\n")
 

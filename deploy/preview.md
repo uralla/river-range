@@ -225,36 +225,35 @@ Lehner & Grill (2013), [DOI 10.1002/hyp.9740](https://doi.org/10.1002/hyp.9740).
 
 ### Бледная отмывка Инзера
 
-Пробная подложка для района Инзер, Ассы и Айгир. Тени из одной открытой
-ячейки [Copernicus DEM GLO-30](https://registry.opendata.aws/copernicus-dem/)
-подготавливаются GDAL заранее. Слой нейтральный, полупрозрачный, с мягкой
-границей области. Реки, подписи и ранги не меняются. Переключатель
-«Рельеф · Инзер» по умолчанию выключен; браузер запрашивает изображение
-только после включения. Все данные подложки при просмотре идут с того же
-сервера; при отсутствии файла слой просто не включается.
+Пробная подложка для района Инзер, Ассы и Айгир. Используется уже имеющийся
+файл `N54E057.hgt` из DEM проекта [OSM-Topo](https://github.com/uralla/OSM-Topo).
+Новый DEM не скачиваем. GDAL строит отдельный полупрозрачный растр
+приблизительно 640×830 пикселей. Переключатель «Рельеф · Инзер» по умолчанию
+выключен; подложка запрашивается только после включения. Реки, подписи
+и ранги не меняются, отсутствие изображения не мешает загрузке карты.
 
 ```bash
 (
   set -euo pipefail
   cd /mnt/nod/river-range
   git -C git pull --ff-only origin main
-  mkdir -p work/relief-cache
-  key=Copernicus_DSM_COG_10_N54_00_E057_00_DEM
-  dem="work/relief-cache/$key.tif"
+  dem=/mnt/nod/dem/N54E057.hgt
   if [[ ! -s "$dem" ]]; then
-    tmp=$(mktemp "work/relief-cache/$key.XXXXXX")
-    trap 'rm -f -- "$tmp"' EXIT
-    curl -fLSs --retry 2 --connect-timeout 10 --max-time 120 \
-      "https://copernicus-dem-30m.s3.eu-central-1.amazonaws.com/$key/$key.tif" -o "$tmp"
-    gdalinfo "$tmp" >/dev/null
-    mv -- "$tmp" "$dem"
+    dem=
+    for dir in /mnt/nod/dem /mnt/nod/dem-uralla /mnt/nod/garmin_dev; do
+      [[ -d "$dir" ]] || continue
+      dem=$(find "$dir" -type f -iname N54E057.hgt -size +0c -print -quit)
+      [[ -n "$dem" ]] && break
+    done
   fi
+  [[ -s "$dem" ]] || { echo 'Не найден N54E057.hgt в каталогах Garmin' >&2; exit 1; }
   /usr/bin/python3 git/web/publish_relief.py "$dem" --root work/map-http
   /usr/bin/python3 git/web/publish_viewer.py --root work/map-http
 )
 ```
 
 [Открыть Инзер с рельефом](https://map.uralla.netcraze.link/?relief=1#11.6/54.303/57.583).
-Лицензия и атрибуция исходных данных доступны из подписи слоя. Изображение
-покрывает только район пилота; для всей России потребуется отдельный
-растр по тайлам, а не растягивание этого изображения.
+Формат HGT не показывает поставщика исходного DEM. Когда он известен,
+передайте файл с его атрибуцией через `publish_relief.py --credit`.
+Для всей России понадобится отдельный растровый слой из небольших тайлов,
+которые загружаются только в видимой области карты.
