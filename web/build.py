@@ -12,6 +12,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 from urllib.request import urlopen
@@ -22,6 +23,9 @@ from scale_sample import sample
 from isolation import isolated_segments
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from backend.osm_snapshot import for_build
+
 VERSION = "5.24.1"
 INTEGRITY = "HyiYBwtsbk3L1n1EPLJHWqdoyMiF80n7tEYXFZyu2m1TjvaNx6KMLiFeDdmszt1/mq2zvsR1TJuX/NMu5BonXQ=="
 NUMERIC = ("river_index", "raw_index", "upstream_unique_km", "length_m", "mainstem")
@@ -54,6 +58,7 @@ def vendor(cache, target):
 
 
 def build(args):
+    osm_snapshot = for_build(args.gpkg, getattr(args, "osm_snapshot_timestamp", None))
     ogr.UseExceptions()
     source = ogr.Open(str(args.gpkg), 0)
     if source is None:
@@ -187,6 +192,8 @@ def build(args):
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
                 "features": totals, "hasBasin": has_basin, "macroBasins": sorted(used_groups)}
+        if osm_snapshot is not None:
+            meta["osm_snapshot"] = osm_snapshot
         if isolated is not None:
             meta["isolated_segments"] = isolated_visible
         if audit is not None:
@@ -230,6 +237,7 @@ def main():
     parser.add_argument("--layer", required=True)
     parser.add_argument("--root", required=True, type=Path, help="Отдельный HTTP-каталог")
     parser.add_argument("--release", required=True, help="Новый идентификатор выпуска")
+    parser.add_argument("--osm-snapshot-timestamp", help="Подтверждённая метка исходного PBF для старых расчётов (UTC)")
     audit_args = parser.add_mutually_exclusive_group()
     audit_args.add_argument("--scale-audit", type=Path, help="Сверка масштабов: отобрать до десяти точек")
     audit_args.add_argument("--audit", type=Path, help="GeoJSON с точками исходных расхождений")

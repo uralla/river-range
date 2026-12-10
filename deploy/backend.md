@@ -114,3 +114,19 @@ River Range читает действительный `paths.work_root` из Gar
 рельеф; `/usr/bin/python3 tests/test_backend_manager.py` проверяет календарь
 и взаимное исключение на настоящих файловых блокировках и тестовой истории
 Garmin. Эти тесты не запускают службы на рабочем компьютере.
+
+### Версия данных на карте
+
+Версия определяется календарной датой UTC метки `osmosis_replication_timestamp`
+в заголовке **того PBF, из которого считали реки**. См.
+[справку Osmium](https://docs.osmcode.org/osmium/latest/osmium-fileinfo.html).
+Бэкенд фиксирует её в `river-candidate.json`; `web/build.py` переносит её в
+манифест соответствующего GeoPackage. Карта берёт дату из манифеста открытого
+выпуска, даже если на диске уже лежит более новый `russia-latest.osm.pbf`.
+Названия каталога сборки, время расчёта или изменения файла не используются.
+
+Для старого расчёта можно передать `--osm-snapshot-timestamp YYYY-MM-DDTHH:MM:SSZ`
+в `web/build.py`, только если установлено, что этот PBF использован в расчёте.
+Точную метку можно получить командой
+`osmium fileinfo -g header.option.osmosis_replication_timestamp /путь/к/исходному.osm.pbf`.
+Без подтверждённой даты карта прямо сообщает об этом.

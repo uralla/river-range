@@ -105,12 +105,15 @@ class JobTests(unittest.TestCase):
     def execute(self, name, **kwargs):
         job = name.split("-", 1)[0]
         with (patch.object(jobs, "_command", side_effect=self.command),
-              patch.object(jobs, "_need_extraction_space")):
+              patch.object(jobs, "_need_extraction_space"),
+              patch.object(jobs, "read_pbf_snapshot",
+                           return_value={"timestamp": "2026-11-03T23:59:59Z", "date": "2026-11-03"})):
             return jobs.run(self.repo, self.config, job, self.folder(name), **kwargs)
 
     def test_prepare_only_and_fresh_fids(self):
         result = self.execute("rivers-001")
         self.assertFalse(result["published"])
+        self.assertEqual(result["osm_snapshot"]["date"], "2026-11-03")
         self.assertEqual(result["status"], "prepared")
         self.assertEqual(result["qa"], "compared")
         self.assertEqual(result["qa_count"], 1)
@@ -158,6 +161,7 @@ class JobTests(unittest.TestCase):
         class Usage:
             free = 1024
         with (patch.object(jobs.shutil, "disk_usage", return_value=Usage()),
+              patch.object(jobs, "read_pbf_snapshot", return_value=None),
               patch.object(jobs, "_command", side_effect=self.command)):
             with self.assertRaisesRegex(ValueError, "Недостаточно места"):
                 jobs.run(self.repo, self.config, "rivers", self.folder("rivers-disk"))

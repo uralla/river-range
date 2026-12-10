@@ -323,6 +323,19 @@ async function start() {
   if (!safeRelease.test(release)) throw new Error("Некорректный манифест выпуска");
   current = release === latest.release ? latest : await json(`river-tiles/${release}/manifest.json`);
   if (current.release !== release) throw new Error("Некорректный манифест выпуска");
+  const version = $("osm-version");
+  if (version) {
+    const date = current.osm_snapshot?.date;
+    if (typeof date === "string" && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) {
+      const time = document.createElement("time");
+      time.dateTime = date;
+      time.textContent = date.split("-").reverse().join(".");
+      version.replaceChildren("Версия данных OSM: ", time);
+    } else {
+      version.textContent = "Версия данных OSM: дата не подтверждена";
+    }
+    version.hidden = false;
+  }
   for (const entry of sources) {
     sourceControl.add(new Option(entry.label, entry.id, false, entry === selectedSource));
   }

@@ -16,6 +16,11 @@ import sqlite3
 import subprocess
 import tempfile
 
+if __package__:
+    from .osm_snapshot import read_pbf_snapshot
+else:
+    from osm_snapshot import read_pbf_snapshot
+
 
 REGIONS = ("eu", "si", "as", "ar")
 RANKED = Path("01-ranked/01-ranked.gpkg")
@@ -152,6 +157,9 @@ def _rivers(repo: Path, cfg: dict, root: Path, python: Path, backend: Path, fold
     hydro = _hydro_paths(root / "work")
     pbf = Path(cfg["pbf"])
     identity = _extract_input(repo, pbf)
+    osm_snapshot = read_pbf_snapshot(Path(identity["source"]))
+    if identity != _extract_input(repo, pbf):
+        raise ValueError("OSM PBF изменился при чтении метаданных снимка.")
     raw = None if force else _cached_raw(backend, identity)
     reused = raw is not None
     if reused:
@@ -211,7 +219,7 @@ def _rivers(repo: Path, cfg: dict, root: Path, python: Path, backend: Path, fold
               "rank_drops": str(sample), "comparison": str(compare), "qa": qa, "qa_count": len(points),
               "counts": {"fine": fine_counts, "coarse": coarse_counts},
               "audit_stats": audit.get("stats", {}), "comparison_summary": comparison.get("summary", {}),
-              "published": False}
+              "osm_snapshot": osm_snapshot, "published": False}
     _write_json(folder / RESULT_MARKER, result)
     print(f"Кандидат рек: {coarse}. Проверка: {compare}. Не опубликован.", flush=True)
     return result
