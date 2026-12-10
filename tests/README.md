@@ -51,3 +51,18 @@ python3 -m http.server 18769 --bind 127.0.0.1 --directory "$tmp/http"
 
 `node tests/relief-browser.cjs` проверяет автоматическое проявление рельефа
 по масштабу и работу карты при недоступной подложке. Нужны `belaya-blue-final` и опубликованный рельеф Инзера.
+
+### Ручьи и пересыхающие водотоки
+`python3 tests/stream-regression.py` сравнивает два прогона с одинаковыми
+реками, но разным числом ручьёв; проверяет геометрию, ранги, фиксированный
+ранг 1 для ручьёв и `intermittent` в ранговом и печатном GeoPackage.
+
+В отдельном временном каталоге:
+```bash
+w=$(mktemp -d)
+ogr2ogr -f GPKG -nln water "$w/weather.gpkg" tests/stream-weather.geojson
+/usr/bin/python3 web/build.py "$w/weather.gpkg" --layer water --root "$w/http" --release weather
+python3 -m http.server 18770 --bind 127.0.0.1 --directory "$w/http"
+```
+В другом терминале: `node tests/stream-browser.cjs` (условия Playwright как
+выше). Проверяются реальные MVT, постоянные и пересыхающие реки и ручьи.

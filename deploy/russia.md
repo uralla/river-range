@@ -239,3 +239,45 @@ GeoPackage открыт только на чтение; карта не пере
 OSM way, а не все слияния. Чукотские линии, реально пересекающие 180-й
 меридиан, по-прежнему проходят отдельно и не считаются исправленными.
 Ранги крупного прогона ещё нужно проверить перед публикацией.
+
+## Пересчёт по новому правилу: ручьи всегда имеют ранг 1
+
+Считаем заново оба масштаба из исходного GPKG: сравнивать старый мелкий
+граф, куда ручьи входили, с новым крупным графом как равнозначные нельзя.
+Ручьи не добавляют вершины, стыки или длину в расчёт; для вывода они
+проходят нормализацию и разметку по бассейнам. На объём тайлов исключение
+из графа само по себе не влияет. При переходе OSM `river → stream` линия
+сохраняется, но ручей имеет ранг 1 и не переносит накопленный ранг дальше.
+`intermittent` берётся из отдельного поля или OGR `other_tags`;
+значение `yes` отображается пунктиром на текущей толщине линии.
+Старые тайлы без атрибута не перерисовываются задним числом.
+
+Если старый ранговый процесс ещё работает, не запускайте два тяжёлых
+прогона одновременно; дождитесь его завершения или остановите именно
+его. Расчёт рельефа независим. Новый запуск не заменяет прошлые файлы,
+тайлы, карту или набор DEM.
+
+```bash
+(
+  set -euo pipefail
+  test "$(hostname -s)" = exje-bkp
+  test "$(id -un)" = uralla
+  mountpoint -q /mnt/nod
+  cd /mnt/nod/river-range
+  for job in river-range-russia-rank river-range-russia-large river-range-russia-streams; do
+    if systemctl is-active --quiet "$job.service"; then
+      echo "Уже работает $job.service. Новый прогон не запущен."
+      exit 1
+    fi
+  done
+  git -C git pull --ff-only origin main
+  run=$(mktemp -d "$PWD/work/russia-streams.XXXXXX")
+  sudo systemd-run --unit=river-range-russia-streams --service-type=exec --collect \
+    --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
+    -p Nice=15 -p IOSchedulingClass=idle -p CPUQuota=150% -p MemoryHigh=65% -p MemoryMax=80% \
+    /bin/bash "$PWD/git/deploy/russia-streams.sh" "$run" \
+    "$PWD/work/russia-extract.k1IV95/waterways.gpkg" \
+    "$PWD/work/russia-qa.41vpxW/rank-drops.geojson"
+  printf 'Каталог: %s\nЖурнал: sudo journalctl -fu river-range-russia-streams.service\n' "$run"
+)
+```

@@ -46,7 +46,12 @@ def extract(source, output):
              "-nln", "waterways", "-where", predicate, str(gpkg), str(filtered), "lines"],
             check=True,
         )
+        # GDAL's OSM driver carries non-promoted tags (including intermittent)
+        # in other_tags. Also accept custom driver configs promoting that field.
         with sqlite3.connect(gpkg) as db:
+            fields = {r[1] for r in db.execute("PRAGMA table_info(waterways)")}
+            if not fields.intersection({"intermittent", "other_tags"}):
+                raise ValueError("OGR не сохранил атрибуты intermittent/other_tags.")
             if db.execute("SELECT 1 FROM waterways LIMIT 1").fetchone() is None:
                 raise ValueError("В GeoPackage нет речных линий.")
         # Publish only the validated output and refuse to replace a concurrent result.

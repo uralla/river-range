@@ -399,11 +399,16 @@ async function start() {
     // level where all of them exist, and holds the map there while selected.
     for (const [layer, minzoom] of Object.entries(current.layers).sort((a,b) => b[1]-a[1])) {
       const id = "river-" + layer;
-      ids.push(id);
-      map.addLayer({id, type:"line", source:"normal", "source-layer":layer, minzoom,
-        paint: {"line-color": riverTone,
-          "line-width": riverWidth,
-          "line-opacity": .88}, layout: {"line-cap": "round", "line-join": "round"}});
+      const intermittent = ["==", ["get", "intermittent"], "yes"];
+      for (const dashed of [false, true]) {
+        const lineId = dashed ? id + "-intermittent" : id;
+        ids.push(lineId);
+        map.addLayer({id:lineId, type:"line", source:"normal", "source-layer":layer, minzoom,
+          filter: dashed ? intermittent : ["!", intermittent],
+          paint: {"line-color": riverTone, "line-width": riverWidth, "line-opacity": .88,
+            ...(dashed ? {"line-dasharray": [3, 2.5]} : {})},
+          layout: {"line-cap": dashed ? "butt" : "round", "line-join": "round"}});
+      }
     }
     const labelTiers = Object.entries(current.layers).sort((a,b) => a[1]-b[1]);
     for (const [layer, minzoom] of labelTiers) {
@@ -546,6 +551,7 @@ async function start() {
         `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${basinName}`,
         `Слой: ${names[p.waterway] || p.waterway || "нет"} · OSM ID: ${p.osm_id || "нет"}`
       ];
+      if (p.intermittent === "yes") lines.push("Пересыхающий водоток");
       if (p.basin_id) lines.push(`Суббассейн: ${p.basin_id}`);
       else if (coverage) lines.push("Суббассейн: не вычислялся в этом выпуске");
       if (p.isolated === 1) lines.push("На обоих концах нет стыков в этом расчёте.");

@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 VERSION = "5.24.1"
 INTEGRITY = "HyiYBwtsbk3L1n1EPLJHWqdoyMiF80n7tEYXFZyu2m1TjvaNx6KMLiFeDdmszt1/mq2zvsR1TJuX/NMu5BonXQ=="
 NUMERIC = ("river_index", "raw_index", "upstream_unique_km", "length_m", "mainstem")
-TEXT_FIELDS = ("name", "waterway", "basin_id", "osm_id", "rank_status", "braid_id", "macro_basin")
+TEXT_FIELDS = ("name", "waterway", "basin_id", "osm_id", "rank_status", "braid_id", "intermittent", "macro_basin")
 ASSETS = {"maplibre-gl.js": "dist/maplibre-gl.js",
           "maplibre-gl.css": "dist/maplibre-gl.css", "LICENSE.txt": "LICENSE.txt"}
 LAYERS = {"main": {"minzoom": 5}, "tributaries": {"minzoom": 8},

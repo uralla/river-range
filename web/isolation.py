@@ -5,7 +5,8 @@ from osgeo import ogr
 
 
 def valid_node(value):
-    return value is not None and value not in (0, "", "0")
+    # Negative endpoints are private IDs for display-only streams, not graph nodes.
+    return value is not None and value not in (0, "", "0") and not str(value).startswith("-")
 
 
 def line_parts(geometry):

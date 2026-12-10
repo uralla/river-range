@@ -1,0 +1,6 @@
+{"type":"FeatureCollection","features":[
+{"type":"Feature","properties":{"name":"Река постоянная","waterway":"river","river_index":8,"intermittent":"no"},"geometry":{"type":"LineString","coordinates":[[57.80,54.16],[57.82,54.15]]}},
+{"type":"Feature","properties":{"name":"Река сезонная","waterway":"river","river_index":8,"intermittent":"yes"},"geometry":{"type":"LineString","coordinates":[[57.82,54.15],[57.83,54.147]]}},
+{"type":"Feature","properties":{"name":"Ручей постоянный","waterway":"stream","river_index":1},"geometry":{"type":"LineString","coordinates":[[57.815,54.154],[57.814,54.157]]}},
+{"type":"Feature","properties":{"name":"Ручей сезонный","waterway":"stream","river_index":1,"intermittent":"yes"},"geometry":{"type":"LineString","coordinates":[[57.818,54.152],[57.817,54.146]]}}
+]}
