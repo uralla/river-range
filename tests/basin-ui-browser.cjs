@@ -27,12 +27,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     assert.deepEqual(names, ["БЕЛАЯ","Дёма"]);
     const tones = await p.evaluate(() => {
       const field = map.style._layers["river-main"]._transitionablePaint._values["line-color"].value.expression;
-      return [1,4,7,8,15].map(rank => {
+      return [1,4,8,9,10,15].map(rank => {
         const c = field.evaluate({zoom:13},{properties:{river_index:rank}});
         return .2126*c.r + .7152*c.g + .0722*c.b;
       });
     });
-    assert(tones[0] > tones[1] && tones[1] > tones[2] && tones[2] > tones[3] && tones[3] === tones[4]);
+    assert(tones[0] > tones[1] && tones[1] > tones[2] && tones[2] > tones[3] && tones[3] > tones[4] && tones[4] === tones[5]);
     await p.evaluate(() => map.jumpTo({center:[56.3,54.35],zoom:8}));
     await p.locator("#basins").selectOption("macro");
     await p.waitForFunction(() => map.isSourceLoaded("basins-macro"));

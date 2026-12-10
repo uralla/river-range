@@ -30,7 +30,7 @@ function shade(base, toward, weight) {
     part(toward,i) * weight).toString(16).padStart(2,"0")).join("");
 }
 const rankedColor = color => byRank(0, shade(color,"#ecf1e7",.25),
-  4, shade(color,"#ecf1e7",.13), 8, color);
+  4, shade(color,"#ecf1e7",.13), 10, color);
 const riverTone = rankedColor(riverColor);
 const names = {river: "река", stream: "ручей", canal: "канал", ditch: "канава", drain: "дренаж"};
 const checks = {confirmed_continuation: "переход между суббассейнами", mapped_headwater: "контроль истока"};
