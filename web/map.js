@@ -24,6 +24,14 @@ const riverLabelSize = byZoom(
   19, byRank(0,12.5, 4,14, 9,15, 12,17, 14,24, 15,27, 18,29)
 );
 const labelMinRank = ["step", ["zoom"], 9, 9, 7, 10, 5, 11, 4, 12, 3, 13, 2, 14, 0];
+function shade(base, toward, weight) {
+  const part = (s, i) => parseInt(s.slice(i,i+2),16);
+  return "#" + [1,3,5].map(i => Math.round(part(base,i) * (1-weight) +
+    part(toward,i) * weight).toString(16).padStart(2,"0")).join("");
+}
+const rankedColor = color => byRank(0, shade(color,"#ecf1e7",.25),
+  4, shade(color,"#ecf1e7",.13), 8, color);
+const riverTone = rankedColor(riverColor);
 const names = {river: "река", stream: "ручей", canal: "канал", ditch: "канава", drain: "дренаж"};
 const checks = {confirmed_continuation: "переход между суббассейнами", mapped_headwater: "контроль истока"};
 const base = new URL(".", location.href);
@@ -112,10 +120,41 @@ function addPlaces(data, before, params) {
   control.onchange();
   $("places-control").hidden = false;
 }
+const basinModeLayers = {
+  macro:["basin-macro-fill"],
+  sub:["basin-sub-fill"]
+};
+function swatches(groups) {
+  const legend = $("basin-legend");
+  legend.replaceChildren();
+  for (const key of ["belaya", "kama", "ural", "other"]) {
+    if (!groups.includes(key)) continue;
+    const item = document.createElement("span");
+    const swatch = document.createElement("i");
+    swatch.style.backgroundColor = macro[key][1];
+    item.append(swatch, macro[key][0]);
+    legend.append(item);
+  }
+}
+function addBasinOverlays(data, before) {
+  if (!Array.isArray(data?.groups) || !Array.isArray(data.coordinates) ||
+      !["macro","sub"].every(mode => new RegExp(`^basins-${mode}-[0-9a-f]{16}[.]png$`).test(data.images?.[mode]))) return [];
+  for (const [mode, [layer]] of Object.entries(basinModeLayers)) {
+    const source = `basins-${mode}`;
+    map.addSource(source, {type:"image", url:absolute(data.images[mode]), coordinates:data.coordinates});
+    map.addLayer({id:layer, type:"raster", source,
+      layout:{visibility:"none"},
+      paint:{"raster-opacity":mode === "macro" ? .19 : .38, "raster-fade-duration":0}}, before);
+  }
+  return data.groups;
+}
 function fit() { map.fitBounds(current.bounds, {padding: 48, maxZoom: 12, duration: 0}); }
 
 async function start() {
   const params = new URLSearchParams(location.search);
+  const showAudit = params.get("audit") === "1";
+  const basinData = fetch(absolute("basin-overlay.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
+    .then(r => r.ok ? r.json() : null).catch(() => null);
   const placeData = fetch(absolute("places.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
     .then(r => r.ok ? r.json() : null).catch(() => null);
   const latest = await json("current.json");
@@ -133,15 +172,16 @@ async function start() {
     params.set("release", $("release").value);
     params.set("compare", [...$("release").options].map(option => option.value).join(","));
     if ($("all").checked) params.set("all", "1"); else params.delete("all");
-    if (!$("basins").disabled) params.set("basins", $("basins").checked ? "1" : "0");
+    params.set("basins", $("basins").value);
     if (!$("places-control").hidden) {
       if ($("places-toggle").checked) params.delete("places"); else params.set("places", "0");
     }
     location.search = params.toString();
   };
   $("all").checked = params.get("all") === "1";
-  $("basins").disabled = !current.macroBasins?.length;
-  $("basins").checked = !$("basins").disabled && params.get("basins") !== "0";
+  const legacyMode = params.get("basins");
+  const defaultMode = current.macroBasins?.length ? "macro" : "none";
+  const requestedMode = ({0:"none",1:"macro",none:"none",macro:"macro",sub:"sub"})[legacyMode] || defaultMode;
   const extent = [[current.bounds[0], current.bounds[1]], [current.bounds[2], current.bounds[3]]];
   map = new maplibregl.Map({
     container: "map", attributionControl: false, bounds: extent, fitBoundsOptions: {padding: 48, maxZoom: 12},
@@ -170,21 +210,12 @@ async function start() {
     // MapLibre underzooms no vector tiles. "Все ранги" instead zooms into the first
     // level where all of them exist, and holds the map there while selected.
     const color = ["match", ["coalesce", ["get", "macro_basin"], "other"],
-      ...Object.entries(macro).flatMap(([key, [, col]]) => [key, col]), macro.other[1]];
-    for (const key of ["belaya", "kama", "ural", "other"]) {
-      if (key !== "other" && !current.macroBasins?.includes(key)) continue;
-      const item = document.createElement("span");
-      const swatch = document.createElement("i");
-      swatch.style.backgroundColor = macro[key][1];
-      item.append(swatch, macro[key][0]);
-      $("basin-legend").append(item);
-    }
-    $("hydro-credit").hidden = !current.macroBasins?.length;
+      ...Object.entries(macro).flatMap(([key, [, col]]) => [key, rankedColor(col)]), rankedColor(macro.other[1])];
     for (const [layer, minzoom] of Object.entries(current.layers).sort((a,b) => b[1]-a[1])) {
       const id = "river-" + layer;
       ids.push(id);
       map.addLayer({id, type:"line", source:"normal", "source-layer":layer, minzoom,
-        paint: {"line-color": $("basins").checked ? color : riverColor,
+        paint: {"line-color": riverTone,
           "line-width": riverWidth,
           "line-opacity": .88}, layout: {"line-cap": "round", "line-join": "round"}});
     }
@@ -192,24 +223,58 @@ async function start() {
     for (const [layer, minzoom] of labelTiers) {
       map.addLayer({id: "river-" + layer + "-name", type:"symbol", source:"normal", "source-layer":layer,
         minzoom: Math.max(7, minzoom), filter: ["all", ["has", "name"], [">=", rank, labelMinRank]],
-        layout: {"symbol-placement":"line", "text-field":["get","name"], "text-size":riverLabelSize,
+        layout: {"symbol-placement":"line",
+          "text-field":["case", [">=", rank, 14], ["upcase", ["get","name"]], ["get","name"]],
+          "text-size":riverLabelSize,
           "text-font":["sans-serif"], "symbol-spacing":400, "symbol-sort-key":["-", 0, rank]},
         paint: {"text-color":"#184655", "text-halo-color":"#ecf1e7", "text-halo-width":1.5}});
     }
     placeData.then(data => addPlaces(data, "river-" + labelTiers[0][0] + "-name", params))
       .catch(error => console.warn("Слой ориентиров недоступен", error));
-    $("basins").onchange = () => {
-      for (const id of ids) map.setPaintProperty(id, "line-color", $("basins").checked ? color : riverColor);
-      $("basin-legend").hidden = !$("basins").checked;
+    const selectBasins = $("basins");
+    const options = Object.fromEntries([...selectBasins.options].map(option => [option.value, option]));
+    options.macro.disabled = !current.macroBasins?.length;
+    swatches([...(current.macroBasins || []), "other"]);
+    $("hydro-credit").hidden = !current.macroBasins?.length;
+    function applyMode(mode) {
+      selectBasins.value = options[mode] && !options[mode].disabled ? mode : "none";
+      const chosen = selectBasins.value;
+      for (const id of ids) map.setPaintProperty(id, "line-color",
+        chosen === "macro" && current.macroBasins?.length ? color : riverTone);
+      for (const [key, layers] of Object.entries(basinModeLayers)) {
+        for (const layer of layers) if (map.getLayer(layer)) {
+          map.setLayoutProperty(layer, "visibility", key === chosen ? "visible" : "none");
+        }
+      }
+      $("basin-legend").hidden = chosen !== "macro";
+      $("subbasin-legend").hidden = chosen !== "sub";
+    }
+    let changed = false;
+    selectBasins.onchange = () => {
+      changed = true;
+      applyMode(selectBasins.value);
+      params.set("basins", selectBasins.value);
+      const url = new URL(location.href);
+      url.searchParams.set("basins", selectBasins.value);
+      history.replaceState(history.state, "", url);
     };
-    $("basins").onchange();
+    applyMode(requestedMode);
+    basinData.then(data => {
+      const groups = addBasinOverlays(data, ids[0]);
+      if (!groups.length) return;
+      options.macro.disabled = false;
+      options.sub.disabled = false;
+      swatches(groups);
+      $("hydro-credit").hidden = false;
+      applyMode(changed ? selectBasins.value : requestedMode);
+    }).catch(error => console.warn("Границы бассейнов недоступны", error));
     $("all").onchange = () => map.setMinZoom($("all").checked ? 11 : 5);
     $("all").onchange();
     $("reset").onclick = () => { $("all").checked = false; $("all").onchange(); popup?.remove(); fit(); };
     let auditPoints = [];
     const auditLayer = "audit-points";
     const scaleAudit = current.audit_kind === "basin-scales";
-    if (current.audit_points > 0) {
+    if (showAudit && current.audit_points > 0) {
       try {
         const data = await json(`river-tiles/${current.release}/audit.geojson`);
         auditPoints = data.features;
@@ -297,15 +362,17 @@ async function start() {
       lines.push(`${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`);
       show(e.lngLat, p.name || "Без названия", lines);
     });
-    if (!current.audit_points || map.getLayer(auditLayer)) {
-      message(`Выпуск: ${current.release}${scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
+    if (!showAudit || !current.audit_points || map.getLayer(auditLayer)) {
+      message(`Выпуск: ${current.release}${scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${showAudit && current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
     }
   });
+  if (!showAudit) return;
   try {
     const reference = await json("control.json");
     const points = reference.rivers.flatMap(river => river.checks.map((point, i, all) =>
       ({...point, label: river.name + (all.length > 1 ? ` · ${i+1}` : "")})));
     points.forEach((point,i) => $("checks").add(new Option(point.label, i)));
+    $("reference-control").hidden = points.length === 0;
     $("checks").onchange = () => {
       if ($("checks").value === "") return;
       const point = points[Number($("checks").value)];

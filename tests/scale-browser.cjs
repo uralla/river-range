@@ -10,7 +10,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     const p = await b.newPage({viewport:{width:1100,height:800}});
     const errors = [];
     p.on("pageerror", error => errors.push(error.message));
-    await p.goto(url + "/?release=belaya-test#12/54.50404/56.51236");
+    await p.goto(url + "/?audit=1&release=belaya-test#12/54.50404/56.51236");
     await p.getByText("Выпуск: belaya-test · независимый расчёт · точек проверки: 10", {exact:true}).waitFor();
     assert.equal(await p.locator("#scale-checks option").count(), 11);
     assert.equal(await p.locator("#scale-checks option").filter({hasText:/^[0-9]+\. Инзер$/}).count(), 3);

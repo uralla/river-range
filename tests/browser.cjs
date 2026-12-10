@@ -11,17 +11,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     p.on("pageerror", e => warnings.push(e.message));
     p.on("console", e => { if(e.type() === "warning") warnings.push(e.text()); });
     p.on("request", r => domains.add(new URL(r.url()).origin));
-    await p.goto(url);
+    await p.goto(url + "/?audit=1");
     await p.waitForFunction(() => window.document.querySelector("#status").textContent.startsWith("Выпуск:"));
     await p.waitForFunction(() => map.loaded() && map.queryRenderedFeatures({layers:["river-main"]}).length > 0);
     await p.evaluate(() => map.jumpTo({center:[56.62,54.55], zoom:7}));
     await p.waitForFunction(() => map.loaded() && [1,9].every(rank => map.queryRenderedFeatures({layers:["river-main"]}).some(f => f.properties.name === "Белая" && f.properties.river_index === rank)));
     assert.equal(await p.evaluate(() => new Set(map.queryRenderedFeatures({layers:["river-main"]})
       .filter(f => f.properties.name === "Белая").map(f => f.properties.macro_basin)).size), 1);
-    await p.locator("#basins").check();
+    await p.locator("#basins").selectOption("macro");
     await p.locator("#basin-legend").getByText("Белая", {exact:true}).waitFor();
     assert.equal(await p.evaluate(() => map.getPaintProperty("river-main","line-color")[0]), "match");
-    await p.locator("#basins").uncheck();
+    await p.locator("#basins").selectOption("none");
     const pt = await p.evaluate(() => {
       const px = map.project([56.5, 54.5]);
       return [px.x,px.y + document.querySelector("#map").getBoundingClientRect().top];

@@ -80,11 +80,11 @@ HydroBASINS скачивается только если нужный Shapefile 
   /usr/bin/python3 git/web/build.py "$run/coarse/01-ranked/01-ranked.gpkg" \
     --layer osm_segments --root work/map-http --release "$release" \
     --scale-audit "$run/compare.geojson" --no-activate
-  printf '\nhttps://map.uralla.netcraze.link/?release=%s#12/54.50404/56.51236\n' "$release"
+  printf '\nhttps://map.uralla.netcraze.link/?audit=1&release=%s#12/54.50404/56.51236\n' "$release"
 )
 ```
 
-В списке «Стык» до десяти точек: до трёх на Инзере, до трёх спорных
+В диагностическом режиме (`audit=1`) в списке «Стык» до десяти точек: до трёх на Инзере, до трёх спорных
 и остальные подтверждённые (приоритет заметным провалам на разных реках).
 Зелёные точки подтверждены независимым расчётом, оранжевые нужно проверить.
 Полный отчёт остаётся в каталоге прогона. Для локального доступа используйте

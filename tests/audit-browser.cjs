@@ -9,7 +9,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await p.goto(url);
     await p.getByText("Выпуск: fixture", {exact:true}).waitFor();
     assert.equal(await p.locator("#audit-control").isVisible(), false);
-    await p.goto(url + "/?release=candidate&compare=fixture,candidate#10/54.6/56.6");
+    await p.goto(url + "/?audit=1&release=candidate&compare=fixture,candidate#10/54.6/56.6");
     await p.getByText("Выпуск: candidate · точек проверки: 1", {exact:true}).waitFor();
     await p.waitForFunction(() => map.loaded() &&
       map.queryRenderedFeatures({layers:["audit-points"]}).length === 1);

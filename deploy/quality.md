@@ -61,7 +61,7 @@ GeoJSON — точки с координатами, ID линий, номеро�
     --catalog "$run/experimental.json" >"$run/rerank.log" 2>&1 || { tail -30 "$run/rerank.log" >&2; exit 1; }
   /usr/bin/python3 git/web/build.py "$run/ranked.gpkg" --layer ranked_pilot \
     --root "$root" --release "$release" --audit "$run/sample.geojson" --no-activate
-  printf 'Сравнение: http://192.168.1.81:18769/?release=%s&compare=%s,%s#12/54.51263/56.50861\n' \
+  printf 'Сравнение: http://192.168.1.81:18769/?audit=1&release=%s&compare=%s,%s#12/54.51263/56.50861\n' \
     "$release" "$base" "$release"
 )
 ```
