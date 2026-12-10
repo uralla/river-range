@@ -41,6 +41,34 @@
             "upstream_km_before": 1077.436,
             "upstream_km_after": 0.507
           }
+        },
+        {
+          "kind": "confirmed_continuation",
+          "osm_way_id": "27993482",
+          "coordinates": [
+            55.99495406037439,
+            53.075000000000024
+          ],
+          "baseline": {
+            "rank_before": 10,
+            "rank_after": 1,
+            "upstream_km_before": 996.537,
+            "upstream_km_after": 0.156
+          }
+        },
+        {
+          "kind": "confirmed_continuation",
+          "osm_way_id": "28192651",
+          "coordinates": [
+            55.991819942894516,
+            53.076723052012305
+          ],
+          "baseline": {
+            "rank_before": 5,
+            "rank_after": 1,
+            "upstream_km_before": 20.425,
+            "upstream_km_after": 0.344
+          }
         }
       ]
     },
@@ -118,6 +146,28 @@
           "baseline": {
             "rank": 4,
             "segment_km": 11.343
+          }
+        }
+      ]
+    },
+    {
+      "id": "nugush",
+      "name": "Нугуш",
+      "flows_into": "belaya-agidel",
+      "reference": null,
+      "checks": [
+        {
+          "kind": "confirmed_continuation",
+          "osm_way_id": "28350907",
+          "coordinates": [
+            56.06119622904585,
+            53.066476662564
+          ],
+          "baseline": {
+            "rank_before": 8,
+            "rank_after": 1,
+            "upstream_km_before": 148.797,
+            "upstream_km_after": 0.473
           }
         }
       ]
