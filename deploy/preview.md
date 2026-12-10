@@ -19,13 +19,9 @@
   git -C git pull --ff-only
   /usr/bin/python3 -c 'from osgeo import ogr'
   command -v ogr2ogr
-  mapfile -d '' -t gpkg < <(find /mnt/nod -xdev -type f -name 'south-ural-test-multi.gpkg' -print0)
-  if (( ${#gpkg[@]} != 1 )); then
-    printf 'Нужна одна копия south-ural-test-multi.gpkg, найдено: %s\n' "${#gpkg[@]}" >&2
-    printf '%s\n' "${gpkg[@]}" >&2
-    exit 1
-  fi
-  /usr/bin/python3 git/web/build.py "${gpkg[0]}" --layer ranked_baseline \
+  gpkg=work/south-ural-test-multi.gpkg
+  test -s "$gpkg" || { echo "Не найден файл проекта: $gpkg" >&2; exit 1; }
+  /usr/bin/python3 git/web/build.py "$gpkg" --layer ranked_baseline \
     --root work/map-http --release "baseline-$(date -u +%Y%m%d-%H%M%S)"
   install -Dm644 git/deploy/river-range-preview.service \
     "$HOME/.config/systemd/user/river-range-preview.service"
@@ -55,7 +51,7 @@
 )
 ```
 
-Если найдено несколько файлов, выберите тот, где в слое `ranked_baseline` 56 694 линии (`ogrinfo -ro -so ФАЙЛ ranked_baseline`). Без пользовательского systemd разовый запуск из каталога проекта: `/usr/bin/python3 -m http.server 18769 --bind 192.168.1.81 --directory work/map-http`. Не переносите в HTTP-каталог исходную базу, кэш зависимостей или рабочие файлы.
+Без пользовательского systemd разовый запуск из каталога проекта: `/usr/bin/python3 -m http.server 18769 --bind 192.168.1.81 --directory work/map-http`. Не переносите в HTTP-каталог исходную базу, кэш зависимостей или рабочие файлы.
 
 ## Сравнение версий
 
