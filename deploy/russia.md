@@ -242,6 +242,8 @@ OSM way, а не все слияния. Чукотские линии, реал�
 
 ## Пересчёт по новому правилу: ручьи всегда имеют ранг 1
 
+Для обычной работы используйте [локальный бэкенд](backend.md). Команды ниже оставлены для переходного периода.
+
 Считаем заново оба масштаба из исходного GPKG: сравнивать старый мелкий
 граф, куда ручьи входили, с новым крупным графом как равнозначные нельзя.
 Ручьи не добавляют вершины или длину в расчёт; для вывода они
@@ -277,8 +279,7 @@ HydroBASINS. На объём тайлов исключение из графа �
     --uid="$(id -u)" --gid="$(id -g)" --working-directory="$PWD" \
     -p Nice=15 -p IOSchedulingClass=idle -p CPUQuota=150% -p MemoryHigh=65% -p MemoryMax=80% \
     /bin/bash "$PWD/git/deploy/russia-streams.sh" "$run" \
-    "$PWD/work/russia-extract.k1IV95/waterways.gpkg" \
-    "$PWD/work/russia-qa.41vpxW/rank-drops.geojson"
+    "$PWD/work/russia-extract.k1IV95/waterways.gpkg"
   printf 'Каталог: %s\nЖурнал: sudo journalctl -fu river-range-russia-streams.service\n' "$run"
 )
 ```

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Run from /mnt/nod/river-range. Creates a new candidate; never switches the map.
 set -euo pipefail
-if (( $# != 3 )); then
-  printf 'Usage: %s NEW_RUN_DIR WATERWAYS_GPKG QA_SAMPLE_GEOJSON\n' "$0" >&2
+# A historical third argument is ignored; the new fine pass has new FIDs.
+if (( $# < 2 || $# > 3 )); then
+  printf 'Usage: %s NEW_RUN_DIR WATERWAYS_GPKG\n' "$0" >&2
   exit 2
 fi
-run=$1 raw=$2 sample=$3
+run=$1 raw=$2
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 test -d "$run"
 test -s "$raw"
-test -s "$sample"
 # Refuse to produce a map that would silently lose the seasonal tag.
 /usr/bin/python3 - "$raw" <<'PY'
 from pathlib import Path
@@ -38,9 +38,8 @@ if [[ ! -s "$run/large-basins.gpkg" ]]; then
 fi
 echo '[3/4] Независимо считаю ранги рек в крупных водосборах'
 "$py" -u "$repo/water_print_pipeline.py" "$raw" "${opts[@]}" --basins "$run/large-basins.gpkg" --output "$run/coarse"
-echo '[4/4] Сверяю до десяти известных контрольных точек'
+echo '[4/4] Сверяю до десяти контрольных точек нового прохода'
 if [[ ! -e "$run/compare.geojson" ]]; then
-  /usr/bin/python3 -u "$repo/tools/russia_coarse_review.py" --sample "$sample" \
-    compare "$run/fine/01-ranked/01-ranked.gpkg" "$run/coarse/01-ranked/01-ranked.gpkg" "$run/compare.geojson"
+  /usr/bin/python3 -u "$repo/tools/compare_rank_passes.py" "$run"
 fi
 printf 'ОБА ПРОХОДА ГОТОВЫ: %s\nСверка: %s\n' "$run/coarse/01-ranked/01-ranked.gpkg" "$run/compare.geojson"
