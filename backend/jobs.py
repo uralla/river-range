@@ -303,7 +303,7 @@ def _relief(repo: Path, cfg: dict, root: Path, python: Path, backend: Path, fold
                              "или укажите проверенный GeoPackage в relief_waterways; рельеф сам OSM не извлекает.")
     print(f"Создаю статический рельеф из локальных HGT {dem}, покрытие: {raw}", flush=True)
     stage = folder / "result"
-    release = "russia-relief-" + folder.name.removeprefix("relief-").lower()
+    release = "russia-relief-" + folder.name.removeprefix("relief-").lower().replace("_", "-")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", release):
         raise ValueError(f"Недопустимый идентификатор выпуска рельефа: {release}")
     _command(python, repo / "web" / "build_relief_tiles.py", "build", "--dem-dir", dem,

@@ -172,7 +172,7 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.execute("rivers-002")
         self.calls.clear()
-        outcome = self.execute("relief-003", force=True)
+        outcome = self.execute("relief-00_3", force=True)
         self.assertEqual(outcome["status"], "prepared")
         self.assertFalse(outcome["published"])
         self.assertEqual([x[0] for x in self.calls], ["build_relief_tiles.py"])
