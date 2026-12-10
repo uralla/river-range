@@ -8,7 +8,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     const base = process.env.PILOT_URL || "http://127.0.0.1:18769";
     const p = await b.newPage({viewport:{width:375,height:720}});
     const source = p.getByLabel("Исходный дамп");
-    const download = p.getByRole("link", {name:"Скачать файл с рангами"});
+    const download = p.getByRole("link", {name:"Скачать gpkg"});
     await p.goto(base + "/");
     await source.locator("option").waitFor({state:"attached"});
     assert.equal(await p.getByRole("heading", {name:"Ранжирование рек"}).count(), 1);
