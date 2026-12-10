@@ -215,6 +215,67 @@ function addBasinOverlay(data, mode, before) {
   map.addLayer({id:layer, type:"raster", source,
     paint:{"raster-opacity":mode === "macro" ? .19 : .38, "raster-fade-duration":0}}, before);
 }
+const reliefLayer = "inzer-relief";
+function validRelief(data) {
+  return typeof data?.image === "string" && /^inzer-relief-[a-f0-9]{16}\.png$/.test(data.image) &&
+    Array.isArray(data.coordinates) && data.coordinates.length === 4 &&
+    data.coordinates.every(point => Array.isArray(point) && point.length === 2 &&
+      point.every(Number.isFinite) && Math.abs(point[0]) <= 180 && Math.abs(point[1]) <= 85.05);
+}
+async function addRelief(data, before, params) {
+  if (!validRelief(data)) return;
+  const control = $("relief-toggle");
+  const credit = $("relief-credit");
+  let image;
+  let busy = false;
+  function show(visible) {
+    if (map.getLayer(reliefLayer)) {
+      map.setLayoutProperty(reliefLayer, "visibility", visible ? "visible" : "none");
+    }
+    credit.hidden = !visible;
+    if (visible) params.set("relief", "1"); else params.delete("relief");
+    const url = new URL(location.href);
+    if (visible) url.searchParams.set("relief", "1"); else url.searchParams.delete("relief");
+    history.replaceState(history.state, "", url);
+  }
+  async function apply() {
+    if (busy) return;
+    if (!control.checked) { show(false); return; }
+    control.disabled = true;
+    busy = true;
+    try {
+      if (!image) {
+        const response = await fetch(absolute(data.image), {signal:AbortSignal.timeout(8000)});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        const bitmap = await createImageBitmap(blob);
+        bitmap.close();
+        image = URL.createObjectURL(blob);
+        map.addSource(reliefLayer, {type:"image", url:image, coordinates:data.coordinates});
+        const below = map.getStyle().layers.find(layer =>
+          layer.id === before || Object.values(basinModeLayers).flat().includes(layer.id))?.id;
+        map.addLayer({id:reliefLayer, type:"raster", source:reliefLayer, minzoom:8,
+          paint:{"raster-fade-duration":0}}, below);
+      }
+      show(true);
+    } catch (error) {
+      if (map.getLayer(reliefLayer)) map.removeLayer(reliefLayer);
+      if (map.getSource(reliefLayer)) map.removeSource(reliefLayer);
+      if (image) { URL.revokeObjectURL(image); image = undefined; }
+      control.checked = false;
+      show(false);
+      control.parentElement.title = "Подложка рельефа недоступна";
+      console.warn("Рельеф недоступен", error);
+    } finally {
+      busy = false;
+      control.disabled = false;
+    }
+  }
+  $("relief-control").hidden = false;
+  control.onchange = apply;
+  control.checked = params.get("relief") === "1";
+  await apply();
+}
 function releaseBasin(meta) {
   if (meta.audit_kind !== "basin-scales") return null;
   if (["belaya","kama","ural"].includes(meta.coverage_basin)) return meta.coverage_basin;
@@ -229,6 +290,8 @@ async function start() {
   const params = new URLSearchParams(location.search);
   const showAudit = params.get("audit") === "1";
   const basinData = fetch(absolute("basin-overlay.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
+    .then(r => r.ok ? r.json() : null).catch(() => null);
+  const shadeData = fetch(absolute("relief.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
     .then(r => r.ok ? r.json() : null).catch(() => null);
   const placeData = fetch(absolute("places.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
     .then(r => r.ok ? r.json() : null).catch(() => null);
@@ -334,6 +397,7 @@ async function start() {
     }
     placeData.then(data => addPlaces(data, "river-" + labelTiers[0][0] + "-name", params))
       .catch(error => console.warn("Слой ориентиров недоступен", error));
+    shadeData.then(data => addRelief(data, ids[0], params));
     const selectBasins = $("basins");
     const options = Object.fromEntries([...selectBasins.options].map(option => [option.value, option]));
     options.macro.disabled = !current.macroBasins?.length;

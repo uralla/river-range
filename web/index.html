@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="assets/maplibre-gl.css">
   <link rel="stylesheet" href="map.css?v=7">
   <script defer src="assets/maplibre-gl.js"></script>
-  <script defer src="map.js?v=16"></script>
+  <script defer src="map.js?v=17"></script>
 </head>
 <body>
   <header>
@@ -26,6 +26,7 @@
       <label id="audit-control" hidden><input id="audit" type="checkbox" checked> Точки проверки</label>
       <label id="scale-control" hidden>Стык <select id="scale-checks"><option value="">Выбрать…</option></select></label>
       <label id="places-control" hidden><input id="places-toggle" type="checkbox" checked> Населённые пункты</label>
+      <label id="relief-control" hidden><input id="relief-toggle" type="checkbox"> Рельеф · Инзер</label>
       <button id="reset" type="button">Вся область</button>
     </div>
   </header>
@@ -36,7 +37,7 @@
       <p id="scale-legend" hidden>Независимый расчёт: <span class="scale-clear">подтверждено</span> · <span class="scale-review">требует проверки</span>.</p>
       <p id="basin-legend" hidden aria-label="Цвета крупных бассейнов"></p>
       <p id="subbasin-legend" hidden>Цвет и границы показывают отдельные суббассейны.</p>
-      <p class="attribution">Данные: <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a><span id="hydro-credit" hidden> · <a href="https://www.hydrosheds.org/products/hydrobasins">HydroBASINS · HydroSHEDS v1 © WWF (2006–2022)</a></span><span id="places-credit" hidden> · Населённые пункты: <a href="https://www.geonames.org/">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)</span></p>
+      <p class="attribution">Данные: <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a><span id="hydro-credit" hidden> · <a href="https://www.hydrosheds.org/products/hydrobasins">HydroBASINS · HydroSHEDS v1 © WWF (2006–2022)</a></span><span id="places-credit" hidden> · Населённые пункты: <a href="https://www.geonames.org/">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)</span><span id="relief-credit" hidden> · Рельеф: <a href="relief-credit.txt">Copernicus DEM GLO-30</a></span></p>
     </aside>
   </main>
   <footer><a href="https://github.com/uralla/river-range">GitHub: документация и задачи проекта</a></footer>

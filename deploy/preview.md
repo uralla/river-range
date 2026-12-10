@@ -222,3 +222,39 @@ Lehner & Grill (2013), [DOI 10.1002/hyp.9740](https://doi.org/10.1002/hyp.9740).
 
 Для применения цветов к уже собранным тайлам достаточно
 `web/publish_viewer.py`: расчёт и пересборка тайлов не нужны.
+
+### Бледная отмывка Инзера
+
+Пробная подложка для района Инзер, Ассы и Айгир. Тени из одной открытой
+ячейки [Copernicus DEM GLO-30](https://registry.opendata.aws/copernicus-dem/)
+подготавливаются GDAL заранее. Слой нейтральный, полупрозрачный, с мягкой
+границей области. Реки, подписи и ранги не меняются. Переключатель
+«Рельеф · Инзер» по умолчанию выключен; браузер запрашивает изображение
+только после включения. Все данные подложки при просмотре идут с того же
+сервера; при отсутствии файла слой просто не включается.
+
+```bash
+(
+  set -euo pipefail
+  cd /mnt/nod/river-range
+  git -C git pull --ff-only origin main
+  mkdir -p work/relief-cache
+  key=Copernicus_DSM_COG_10_N54_00_E057_00_DEM
+  dem="work/relief-cache/$key.tif"
+  if [[ ! -s "$dem" ]]; then
+    tmp=$(mktemp "work/relief-cache/$key.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    curl -fLSs --retry 2 --connect-timeout 10 --max-time 120 \
+      "https://copernicus-dem-30m.s3.eu-central-1.amazonaws.com/$key/$key.tif" -o "$tmp"
+    gdalinfo "$tmp" >/dev/null
+    mv -- "$tmp" "$dem"
+  fi
+  /usr/bin/python3 git/web/publish_relief.py "$dem" --root work/map-http
+  /usr/bin/python3 git/web/publish_viewer.py --root work/map-http
+)
+```
+
+[Открыть Инзер с рельефом](https://map.uralla.netcraze.link/?relief=1#11.6/54.303/57.583).
+Лицензия и атрибуция исходных данных доступны из подписи слоя. Изображение
+покрывает только район пилота; для всей России потребуется отдельный
+растр по тайлам, а не растягивание этого изображения.
