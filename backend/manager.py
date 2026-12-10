@@ -17,7 +17,14 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time as clock
+import traceback
 from zoneinfo import ZoneInfo
+
+if __package__:
+    from . import run_journal
+else:
+    import run_journal
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = REPO.parent if REPO.name == "git" else Path("/mnt/nod/river-range")
@@ -218,28 +225,46 @@ class Manager:
                 runs.mkdir(exist_ok=True)
                 stamp = now().strftime("%Y%m%d-%H%M%S")
                 run = Path(tempfile.mkdtemp(prefix=f"{job}-{stamp}-", dir=runs))
-                print(f"Каталог: {run}", flush=True)
-                record = {"job": job, "status": "running", "run": str(run),
+                journal = run / "process.log"
+                print(f"Каталог: {run}\nЖурнал: {journal}", flush=True)
+                started = clock.monotonic()
+                record = {"job": job, "status": "running", "run": str(run), "log": str(journal),
                           "started": now().isoformat(), "scheduled": scheduled}
                 current = self.state / f"{job}-status.json"
+                save(run / "job.json", record)
                 save(current, record)
                 try:
-                    import jobs
-                    def interrupted(*unused):
-                        raise KeyboardInterrupt
-                    signal.signal(signal.SIGTERM, interrupted)
-                    result = jobs.run(REPO, self.cfg, job, run, force=force)
+                    with run_journal.capture(journal):
+                        run_journal.note(f"Старт: {job} · " + ("по расписанию" if scheduled else "вручную"))
+                        def interrupted(*unused):
+                            raise KeyboardInterrupt
+                        previous = signal.signal(signal.SIGTERM, interrupted)
+                        try:
+                            import jobs
+                            result = jobs.run(REPO, self.cfg, job, run, force=force)
+                        except BaseException as err:
+                            run_journal.note(f"{'Прервано' if isinstance(err, KeyboardInterrupt) else 'Ошибка'}: "
+                                             f"{type(err).__name__}: {err}")
+                            traceback.print_exc()
+                            raise
+                        finally:
+                            signal.signal(signal.SIGTERM, previous)
+                        run_journal.note(f"Готово за {int(clock.monotonic() - started)} с: "
+                                         + json.dumps(result, ensure_ascii=False))
                 except BaseException as err:
                     record.update(status="interrupted" if isinstance(err, KeyboardInterrupt) else "failed",
-                                  error=str(err) or type(err).__name__, finished=now().isoformat())
-                    save(current, record)
+                                  error=str(err) or type(err).__name__, finished=now().isoformat(),
+                                  duration_seconds=round(clock.monotonic() - started, 1))
                     save(run / "job.json", record)
+                    save(current, record)
+                    print(f"Итог: {record['status']}; подробности: {journal}", flush=True)
                     raise
-                record.update(status="complete", finished=now().isoformat(), result=result)
+                record.update(status="complete", finished=now().isoformat(), result=result,
+                              duration_seconds=round(clock.monotonic() - started, 1))
                 save(run / "job.json", record)
                 save(self.state / f"{job}-last-ok.json", record)
                 save(current, record)
-                print("Готово:", json.dumps(result, ensure_ascii=False), flush=True)
+                print(f"Готово за {record['duration_seconds']} с. Итог: {run / 'job.json'}", flush=True)
         except Deferred as err:
             print(f"Обработка отложена: {err}.")
             if not scheduled:
@@ -287,7 +312,7 @@ class Manager:
                         str(self.python), "-u", str(Path(__file__).resolve()),
                         "--config", str(self.config), "worker", job, *(["--force"] if force else [])],
                        check=True)
-        print(f"Журнал: journalctl --user -fu {unit(job)} -o cat")
+        print(f"Журнал: ./rrctl logs {job} -f")
 
     def status(self):
         print(f"OSM: {self.cfg['pbf']}")
@@ -312,6 +337,10 @@ class Manager:
                         not status.get("scheduled") or not active(SERVICE)):
                     status["status"] = "interrupted"
                 print("  Последняя задача:", status.get("status"), status.get("run", ""))
+                if status.get("log"):
+                    print("  Журнал:", status["log"])
+                if status.get("duration_seconds") is not None:
+                    print("  Длительность, с:", status["duration_seconds"])
                 if status.get("error"):
                     print("  Ошибка:", status["error"])
             done = self.last(job)
@@ -343,6 +372,67 @@ class Manager:
         candidate = jobs.ready_relief(self.root, self.state)
         if candidate and candidate.get("relief_staged"):
             print("  Кандидат рельефа:", candidate["relief_staged"], candidate["tiles"])
+
+    def _active_legacy(self, job):
+        return [name + ".service" for name in LEGACY[job] if active(name + ".service", user=False)]
+
+    def logs(self, job, follow=False, run_id=None):
+        def journalctl(services, user):
+            args = ["journalctl", *(["--user"] if user else [])]
+            for service in services:
+                args.extend(["-u", service])
+            subprocess.run([*args, "-o", "short-iso", "-n", "50",
+                            *(["-f"] if follow else ["--no-pager"])], check=True)
+
+        if job == "daemon":
+            if run_id is not None:
+                raise ValueError("--run применим только к рекам или рельефу.")
+            journalctl([SERVICE], True)
+            return
+        runs = self.state / "runs"
+        if run_id is not None:
+            if (not run_id.startswith(f"{job}-") or
+                    not all(c.isascii() and (c.isalnum() or c in "-_") for c in run_id)):
+                raise ValueError("Укажите идентификатор из rrctl history этого типа.")
+            folder = runs / run_id
+            if folder.is_symlink() or not (folder / "process.log").is_file():
+                raise ValueError(f"Нет сохранённого журнала: {run_id}")
+        else:
+            legacy = self._active_legacy(job)
+            if legacy:
+                journalctl(legacy, False)
+                return
+            record = read_json(self.state / f"{job}-status.json", {})
+            ident = Path(record.get("run") or ".").name
+            folder = runs / ident if ident else None
+            if folder is None or folder.is_symlink() or not (folder / "process.log").is_file():
+                journalctl([unit(job), *([SERVICE] if job == "rivers" else [])], True)
+                return
+        path = folder / "process.log"
+        subprocess.run(["tail", "-n", "50", *(["-f"] if follow else []), "--", str(path)], check=True)
+
+    def history(self, job):
+        runs = self.state / "runs"
+        seen = False
+        for folder in sorted(runs.glob(f"{job}-*"), reverse=True):
+            if folder.is_symlink():
+                continue
+            record = read_json(folder / "job.json", {})
+            if not record:
+                continue
+            seen = True
+            status = record.get("status", "неизвестно")
+            if status == "running":
+                name = SERVICE if record.get("scheduled") else unit(job)
+                if not active(name) or read_json(self.state / f"{job}-status.json", {}).get("run") != str(folder):
+                    status = "interrupted"
+            seconds = record.get("duration_seconds")
+            print(f"{folder.name} · {status} · {record.get('finished') or record.get('started') or '?'}"
+                  + (f" · {seconds} с" if seconds is not None else ""))
+            if record.get("error"):
+                print("  Ошибка:", record["error"])
+        if not seen:
+            print("Нет сохранённых итогов.")
 
     def publish_relief(self):
         import jobs
@@ -432,11 +522,13 @@ def menu(manager):
     choices = {"1":manager.status, "2":lambda: manager.launch("rivers", False),
                "3":lambda: manager.launch("relief", False), "4":lambda: manager.daemon("status"),
                "5":lambda: manager.daemon("start"), "6":lambda: manager.daemon("stop"),
-               "7":manager.doctor, "8":manager.publish_relief}
+               "7":manager.doctor, "8":manager.publish_relief,
+               "9":lambda: manager.logs("rivers"), "10":lambda: manager.logs("relief")}
     while True:
         print("\nRiver Range\n1. Состояние и результаты\n2. Обработать реки\n3. Подготовить рельеф\n"
               "4. Статус планировщика\n5. Включить планировщик\n6. Отключить планировщик\n"
-              "7. Проверить окружение\n8. Подключить готовый рельеф к карте\n0. Выход")
+              "7. Проверить окружение\n8. Подключить готовый рельеф к карте\n"
+              "9. Последние строки журнала рек\n10. Последние строки журнала рельефа\n0. Выход")
         try:
             answer = input("Выбор: ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -470,6 +562,8 @@ def main():
     p = sub.add_parser("logs")
     p.add_argument("job", choices=(*JOBS, "daemon"))
     p.add_argument("--follow", "-f", action="store_true")
+    p.add_argument("--run", metavar="ID", help="Журнал конкретного прогона из истории")
+    sub.add_parser("history").add_argument("job", choices=JOBS)
     args = parser.parse_args()
     action = args.action or "menu"
     if os.getuid() == 0:
@@ -505,9 +599,9 @@ def main():
         elif action == "adopt-rivers":
             m.adopt(args.folder)
         elif action == "logs":
-            service = SERVICE if args.job == "daemon" else unit(args.job)
-            subprocess.run(["journalctl","--user","-u",service,"-o","cat","-n","30",
-                            *(["-f"] if args.follow else ["--no-pager"])], check=True)
+            m.logs(args.job, args.follow, args.run)
+        elif action == "history":
+            m.history(args.job)
     except KeyboardInterrupt:
         raise SystemExit(130)
     except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as err:
