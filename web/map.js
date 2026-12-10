@@ -27,10 +27,10 @@ const labelMinRank = ["step", ["zoom"], 9, 9, 7, 10, 5, 11, 4, 12, 3, 13, 2, 14,
 // Each stop specifies the first full-tone rank. MapLibre blends between stops
 // at fractional zooms, so no whole rank changes color in a single frame.
 const toneStops = [[6.5,15], [7.5,14], [8.5,13], [9.5,12], [10.5,11], [11.5,10]];
-const isolatedColor = "#B7E2F8";
+const isolatedColor = "#B7DDEE";
 function rankTone(color, full) {
   return ["case", ["==", ["get","isolated"], 1], isolatedColor,
-    byRank(0,"#85D5FF", 4,"#4AC3FF", full-1,"#00AEFF", full,color)];
+    byRank(0,"#91C9E0", 4,"#69B4D3", full-1,"#008BBF", full,color)];
 }
 const riverTone = byZoom(...toneStops.flatMap(([zoom,full]) => [zoom, rankTone(riverColor,full)]));
 const macroTone = byZoom(...toneStops.flatMap(([zoom,full]) => [zoom,
