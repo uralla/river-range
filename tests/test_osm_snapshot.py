@@ -11,12 +11,12 @@ class OSMSnapshotTests(unittest.TestCase):
     def test_reads_header_only_and_preserves_utc_date(self):
         pbf = Path("/data/russia-latest.osm.pbf")
         with patch("backend.osm_snapshot.subprocess.run") as run:
-            run.return_value.stdout = '{"header":{"options":{"osmosis_replication_timestamp":"2026-11-03T23:59:59Z"}}}'
+            run.return_value.stdout = '{"header":{"option":{"osmosis_replication_timestamp":"2026-11-03T23:59:59Z"}}}'
             self.assertEqual(read_pbf_snapshot(pbf), {
                 "timestamp": "2026-11-03T23:59:59Z", "date": "2026-11-03"
             })
             self.assertEqual(run.call_args.args[0], ["osmium", "fileinfo", "-j", str(pbf)])
-            run.return_value.stdout = '{"header":{"options":{"generator":"osmium"}}}'
+            run.return_value.stdout = '{"header":{"option":{"generator":"osmium"}}}'
             self.assertIsNone(read_pbf_snapshot(pbf))
 
     def test_invalid_calendar_date_rejected(self):

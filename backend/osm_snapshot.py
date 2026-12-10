@@ -21,7 +21,7 @@ def read_pbf_snapshot(path):
     # No --extended: reads the header, not the multi-gigabyte object stream.
     info = subprocess.run(["osmium", "fileinfo", "-j", str(path)],
                           check=True, capture_output=True, text=True, timeout=30)
-    value = json.loads(info.stdout)["header"].get("options", {}).get(HEADER_KEY)
+    value = (json.loads(info.stdout)["header"].get("option") or {}).get(HEADER_KEY)
     return snapshot(value) if value else None
 
 
