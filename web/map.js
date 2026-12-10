@@ -6,6 +6,24 @@ const riverColor = "#00687f";
 const macro = {belaya:["Белая","#176b87"], kama:["Кама","#357858"], ural:["Урал","#925e35"], other:["Прочие / не определены","#75838a"]};
 const safeRelease = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const rank = ["coalesce", ["to-number", ["get", "river_index"], 0], 0];
+const byRank = (...stops) => ["interpolate", ["linear"], rank, ...stops];
+const byZoom = (...stops) => ["interpolate", ["linear"], ["zoom"], ...stops];
+// Width is in screen pixels. Coarse zooms keep a readable hierarchy without
+// merging adjacent channels; close zooms increase the gaps between ranks.
+const riverWidth = byZoom(
+  5, byRank(0,.52, 4,.83, 9,1.42, 18,2.4),
+  8, byRank(0,.70, 4,1.15, 9,2.15, 18,3.8),
+  12, byRank(0,.93, 4,1.65, 9,3.1, 18,5.6),
+  16, byRank(0,1.15, 4,2.15, 9,4.2, 18,7.6),
+  19, byRank(0,1.42, 4,2.5, 9,4.9, 18,8.5)
+);
+const riverLabelSize = byZoom(
+  7, byRank(0,10, 4,10.5, 9,12, 18,14),
+  11, byRank(0,10.5, 4,11.5, 9,14, 18,16.5),
+  15, byRank(0,11.5, 4,13, 9,16, 18,19),
+  19, byRank(0,12.5, 4,14, 9,17, 18,20)
+);
+const labelMinRank = ["step", ["zoom"], 9, 9, 7, 10, 5, 11, 4, 12, 3, 13, 2, 14, 0];
 const names = {river: "река", stream: "ручей", canal: "канал", ditch: "канава", drain: "дренаж"};
 const checks = {confirmed_continuation: "переход между суббассейнами", mapped_headwater: "контроль истока"};
 const base = new URL(".", location.href);
@@ -167,15 +185,18 @@ async function start() {
       ids.push(id);
       map.addLayer({id, type:"line", source:"normal", "source-layer":layer, minzoom,
         paint: {"line-color": $("basins").checked ? color : riverColor,
-          "line-width": ["interpolate", ["linear"], rank, 0, 1, 1, 1.2, 4, 1.65, 7, 2.5, 11, 3.8, 18, 5.5],
+          "line-width": riverWidth,
           "line-opacity": .88}, layout: {"line-cap": "round", "line-join": "round"}});
-      map.addLayer({id: id + "-name", type:"symbol", source:"normal", "source-layer":layer,
-        minzoom: Math.max(10, minzoom + 1), filter: ["has", "name"],
-        layout: {"symbol-placement":"line", "text-field":["get","name"], "text-size":12,
-          "text-font":["sans-serif"], "symbol-spacing":300},
+    }
+    const labelTiers = Object.entries(current.layers).sort((a,b) => a[1]-b[1]);
+    for (const [layer, minzoom] of labelTiers) {
+      map.addLayer({id: "river-" + layer + "-name", type:"symbol", source:"normal", "source-layer":layer,
+        minzoom: Math.max(7, minzoom), filter: ["all", ["has", "name"], [">=", rank, labelMinRank]],
+        layout: {"symbol-placement":"line", "text-field":["get","name"], "text-size":riverLabelSize,
+          "text-font":["sans-serif"], "symbol-spacing":400, "symbol-sort-key":["-", 0, rank]},
         paint: {"text-color":"#184655", "text-halo-color":"#ecf1e7", "text-halo-width":1.5}});
     }
-    placeData.then(data => addPlaces(data, ids[0] + "-name", params))
+    placeData.then(data => addPlaces(data, "river-" + labelTiers[0][0] + "-name", params))
       .catch(error => console.warn("Слой ориентиров недоступен", error));
     $("basins").onchange = () => {
       for (const id of ids) map.setPaintProperty(id, "line-color", $("basins").checked ? color : riverColor);
