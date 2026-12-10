@@ -161,3 +161,43 @@ GeoPackage открыт только на чтение; карта не пере
 Если точек нет, из этого нельзя заключить, что сбросов нет. Для подтверждения
 сравнивайте с независимым расчётом соответствующего крупного водосбора,
 как в [пилоте Белой](basin-scales.md).
+
+## Независимый прогон на Кубани
+
+В первом российском отборе 2 408 однозначных стыков попали под условия
+проверки. На Кубани, Лабе, Малой Лабе и Большом Зеленчуке был сброс 12 → 1.
+Эти четыре точки сравниваем с независимым расчётом на исходных линиях,
+без внутренних границ L08. На исходном HydroBASINS EU L08 окрестности
+всех четырёх точек сходятся к выходу `2080006110` (70 суббассейнов);
+код проверяет путь по `NEXT_DOWN` по фактическим ID в отчёте на сервере.
+
+```bash
+(
+  set -euo pipefail
+  cd /mnt/nod/river-range
+  git -C git pull --ff-only origin main
+  run=$(mktemp -d "$PWD/work/kuban-review.XXXXXX")
+  sample="$PWD/work/russia-qa.41vpxW/rank-drops.geojson"
+  raw="$PWD/work/russia-extract.k1IV95/waterways.gpkg"
+  fine="$PWD/work/releases/russia-lev08-first/01-ranked/01-ranked.gpkg"
+  rivers=(--river 'Кубань' --river 'Лаба' --river 'Малая Лаба' --river 'Большой Зеленчук')
+  py="$PWD/work/quality-venv/bin/python"
+  [[ -x "$py" ]] || py=/usr/bin/python3
+
+  /usr/bin/python3 git/tools/russia_coarse_review.py --sample "$sample" "${rivers[@]}" \
+    prepare "$raw" "$run/kuban" --hydro work/data/static/hydrobasins-eu-lev08-valid.gpkg
+
+  "$py" -u git/water_print_pipeline.py "$run/kuban/raw-waterways.gpkg" \
+    --layer waterways --runtime-dir "$PWD/work/runtime" --offline --rank-only \
+    --output "$run/coarse"
+
+  /usr/bin/python3 git/tools/russia_coarse_review.py --sample "$sample" "${rivers[@]}" \
+    compare "$fine" "$run/coarse/01-ranked/01-ranked.gpkg" "$run/compare.geojson" --epsg 32637
+)
+```
+
+Сверка ищет участки того же OSM way в двух точках, по одной с каждой
+стороны стыка. Статус `continuous_in_coarse` означает непрерывность на
+крупном расчёте; неоднозначные места, циклы и рукава оставляем на проверку.
+Геоотчёт не заменяет проверку слияний разных OSM ways. Основной GeoPackage,
+активная карта и скачивание не меняются.

@@ -24,11 +24,11 @@ def collect_upstream(next_down, outlet):
     return result
 
 
-def prepare(hydro, water, root, group):
+def prepare(hydro, water, root, group, outlet_override=None):
     ogr.UseExceptions()
     source = ogr.Open(str(hydro), 0)
     if source is None or source.GetLayerCount() != 1:
-        raise ValueError("Нужен однослойный HydroBASINS Europe v1c, уровень 08")
+        raise ValueError("Нужен однослойный HydroBASINS уровня 08")
     layer = source.GetLayer(0)
     fields = {f.GetName() for f in layer.schema}
     if not {"HYBAS_ID", "NEXT_DOWN"} <= fields or layer.GetSpatialRef() is None:
@@ -40,9 +40,9 @@ def prepare(hydro, water, root, group):
             water_layer.GetSpatialRef().GetAuthorityCode(None) != "4326"):
         raise ValueError("Слой HydroBASINS и исходный waterways должны быть в EPSG:4326")
     next_down = {int(f["HYBAS_ID"]): int(f["NEXT_DOWN"]) for f in layer}
-    if not set(ANCHORS.values()) <= next_down.keys():
+    if outlet_override is None and not set(ANCHORS.values()) <= next_down.keys():
         raise ValueError("Не совпадают контрольные ID HydroBASINS Europe v1c level 08")
-    outlet = ANCHORS[group]
+    outlet = ANCHORS[group] if outlet_override is None else outlet_override
     members = collect_upstream(next_down, outlet)
     geoms = ogr.Geometry(ogr.wkbMultiPolygon)
     layer.ResetReading()
@@ -65,10 +65,11 @@ def prepare(hydro, water, root, group):
     record = ogr.Feature(mask.GetLayerDefn())
     record.SetGeometry(ogr.ForceToMultiPolygon(merged))
     mask.CreateFeature(record)
+    xmin, xmax, ymin, ymax = merged.GetEnvelope()
     output = None
     clipped = root / "raw-waterways.gpkg"
     subprocess.run(["ogr2ogr", "-f", "GPKG", str(clipped), str(water), "waterways",
-                    "-clipsrc", str(boundary), "-nln", "waterways", "-nlt", "MULTILINESTRING"], check=True)
+                    "-spat", str(xmin), str(ymin), str(xmax), str(ymax), "-clipsrc", str(boundary), "-nln", "waterways", "-nlt", "MULTILINESTRING"], check=True)
     opened = ogr.Open(str(clipped), 0)
     if opened.GetLayerByName("waterways").GetFeatureCount() < 1:
         raise ValueError("Нет исходных линий внутри выбранного бассейна")
