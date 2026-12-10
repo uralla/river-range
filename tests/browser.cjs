@@ -20,7 +20,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       .filter(f => f.properties.name === "Белая").map(f => f.properties.macro_basin)).size), 1);
     await p.locator("#basins").selectOption("macro");
     await p.locator("#basin-legend").getByText("Белая", {exact:true}).waitFor();
-    assert.equal(await p.evaluate(() => map.getPaintProperty("river-main","line-color")[0]), "match");
+    const applied = await p.evaluate(() => {
+      const field = map.style._layers["river-main"]._transitionablePaint._values["line-color"].value.expression;
+      return field.evaluate({zoom:7},{properties:{river_index:15, macro_basin:"belaya"}}).toString();
+    });
+    assert.equal(applied, "rgba(23,107,135,1)");
+    await p.waitForFunction(() => !map.getSource("basins-macro") || map.isSourceLoaded("basins-macro"));
     await p.locator("#basins").selectOption("none");
     const pt = await p.evaluate(() => {
       const px = map.project([56.5, 54.5]);
@@ -34,6 +39,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await p.locator("#all").check();
     await p.waitForFunction(() => map.getZoom() >= 11 && map.getMinZoom() === 11);
     await p.goto(url + "/?compare=fixture");
+    await p.waitForFunction(() => typeof map !== "undefined" && !!map?.getLayer("river-main") && map.loaded());
     await p.locator("#release").selectOption("fixture");
     await p.waitForURL(/release=fixture/);
     await p.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Выпуск: fixture"));

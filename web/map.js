@@ -29,9 +29,20 @@ function shade(base, toward, weight) {
   return "#" + [1,3,5].map(i => Math.round(part(base,i) * (1-weight) +
     part(toward,i) * weight).toString(16).padStart(2,"0")).join("");
 }
-const rankedColor = color => byRank(0, shade(color,"#ecf1e7",.25),
-  4, shade(color,"#ecf1e7",.13), 10, color);
-const riverTone = rankedColor(riverColor);
+// Each stop specifies the first full-tone rank. MapLibre blends between stops
+// at fractional zooms, so no whole rank changes color in a single frame.
+const toneStops = [[6.5,15], [7.5,14], [8.5,13], [9.5,12], [10.5,11], [11.5,10]];
+function rankTone(color, full) {
+  const tint = weight => shade(color,"#ecf1e7",weight);
+  return full === 10 ? byRank(0,tint(.25), 4,tint(.13), 10,color) :
+    byRank(0,tint(.30), 4,tint(.23), full-1,tint(.08), full,color);
+}
+const riverTone = byZoom(...toneStops.flatMap(([zoom,full]) => [zoom, rankTone(riverColor,full)]));
+const macroTone = byZoom(...toneStops.flatMap(([zoom,full]) => [zoom,
+  ["match", ["coalesce", ["get","macro_basin"], "other"],
+    ...Object.entries(macro).flatMap(([key,[,color]]) => [key, rankTone(color,full)]),
+    rankTone(macro.other[1],full)]
+]));
 const names = {river: "река", stream: "ручей", canal: "канал", ditch: "канава", drain: "дренаж"};
 const checks = {confirmed_continuation: "переход между суббассейнами", mapped_headwater: "контроль истока"};
 const base = new URL(".", location.href);
@@ -136,17 +147,17 @@ function swatches(groups) {
     legend.append(item);
   }
 }
-function addBasinOverlays(data, before) {
-  if (!Array.isArray(data?.groups) || !Array.isArray(data.coordinates) ||
-      !["macro","sub"].every(mode => new RegExp(`^basins-${mode}-[0-9a-f]{16}[.]png$`).test(data.images?.[mode]))) return [];
-  for (const [mode, [layer]] of Object.entries(basinModeLayers)) {
-    const source = `basins-${mode}`;
-    map.addSource(source, {type:"image", url:absolute(data.images[mode]), coordinates:data.coordinates});
-    map.addLayer({id:layer, type:"raster", source,
-      layout:{visibility:"none"},
-      paint:{"raster-opacity":mode === "macro" ? .19 : .38, "raster-fade-duration":0}}, before);
-  }
-  return data.groups;
+function validBasinOverlay(data) {
+  return Array.isArray(data?.groups) && Array.isArray(data.coordinates) &&
+    ["macro","sub"].every(mode => new RegExp(`^basins-${mode}-[0-9a-f]{16}[.]png$`).test(data.images?.[mode]));
+}
+function addBasinOverlay(data, mode, before) {
+  const [layer] = basinModeLayers[mode];
+  const source = `basins-${mode}`;
+  if (map.getLayer(layer)) return;
+  map.addSource(source, {type:"image", url:absolute(data.images[mode]), coordinates:data.coordinates});
+  map.addLayer({id:layer, type:"raster", source,
+    paint:{"raster-opacity":mode === "macro" ? .19 : .38, "raster-fade-duration":0}}, before);
 }
 function fit() { map.fitBounds(current.bounds, {padding: 48, maxZoom: 12, duration: 0}); }
 
@@ -209,8 +220,6 @@ async function start() {
     add("normal", 5);
     // MapLibre underzooms no vector tiles. "Все ранги" instead zooms into the first
     // level where all of them exist, and holds the map there while selected.
-    const color = ["match", ["coalesce", ["get", "macro_basin"], "other"],
-      ...Object.entries(macro).flatMap(([key, [, col]]) => [key, rankedColor(col)]), rankedColor(macro.other[1])];
     for (const [layer, minzoom] of Object.entries(current.layers).sort((a,b) => b[1]-a[1])) {
       const id = "river-" + layer;
       ids.push(id);
@@ -236,11 +245,13 @@ async function start() {
     options.macro.disabled = !current.macroBasins?.length;
     swatches([...(current.macroBasins || []), "other"]);
     $("hydro-credit").hidden = !current.macroBasins?.length;
+    let basinOverlay;
     function applyMode(mode) {
       selectBasins.value = options[mode] && !options[mode].disabled ? mode : "none";
       const chosen = selectBasins.value;
+      if (chosen !== "none" && basinOverlay) addBasinOverlay(basinOverlay, chosen, ids[0]);
       for (const id of ids) map.setPaintProperty(id, "line-color",
-        chosen === "macro" && current.macroBasins?.length ? color : riverTone);
+        chosen === "macro" && current.macroBasins?.length ? macroTone : riverTone);
       for (const [key, layers] of Object.entries(basinModeLayers)) {
         for (const layer of layers) if (map.getLayer(layer)) {
           map.setLayoutProperty(layer, "visibility", key === chosen ? "visible" : "none");
@@ -260,8 +271,9 @@ async function start() {
     };
     applyMode(requestedMode);
     basinData.then(data => {
-      const groups = addBasinOverlays(data, ids[0]);
-      if (!groups.length) return;
+      if (!validBasinOverlay(data)) return;
+      basinOverlay = data;
+      const groups = data.groups;
       options.macro.disabled = false;
       options.sub.disabled = false;
       swatches(groups);

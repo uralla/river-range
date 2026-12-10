@@ -13,7 +13,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     p.on("console", m => { if (m.type() === "warning") warnings.push(m.text()); });
     p.on("request", r => requests.push(r.url()));
     await p.goto(url + "/?release=belaya-test#13/54.703/55.963");
-    await p.waitForFunction(() => typeof map !== "undefined" && map?.getLayer("basin-sub-fill"));
+    await p.waitForFunction(() => !document.querySelector('#basins option[value="sub"]').disabled);
     assert.equal(await p.locator("#reference-control").isVisible(), false);
     assert.equal(await p.locator("#audit-control").isVisible(), false);
     assert.equal(await p.locator("#scale-control").isVisible(), false);
@@ -27,18 +27,28 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     assert.deepEqual(names, ["БЕЛАЯ","Дёма"]);
     const tones = await p.evaluate(() => {
       const field = map.style._layers["river-main"]._transitionablePaint._values["line-color"].value.expression;
-      return [1,4,8,9,10,15].map(rank => {
-        const c = field.evaluate({zoom:13},{properties:{river_index:rank}});
+      const tone = (zoom,rank) => {
+        const c = field.evaluate({zoom},{properties:{river_index:rank}});
         return .2126*c.r + .7152*c.g + .0722*c.b;
-      });
+      };
+      return {stops:[6.5,7.5,8.5,9.5,10.5,11.5].map((zoom,i) =>
+        [tone(zoom,14-i),tone(zoom,15-i),tone(zoom,16-i)]),
+      fractional:[tone(6.5,14),tone(7,14),tone(7.5,14)],
+      near:[1,4,8,9,10,15].map(rank => tone(13,rank))};
     });
-    assert(tones[0] > tones[1] && tones[1] > tones[2] && tones[2] > tones[3] && tones[3] > tones[4] && tones[4] === tones[5]);
+    for (const [light,full,above] of tones.stops) {
+      assert(light > full + 0.001 && Math.abs(full-above) < 1e-8);
+    }
+    const [far,middle,close] = tones.fractional;
+    assert(far > middle && middle > close);
+    const [r1,r4,r8,r9,r10,r15] = tones.near;
+    assert(r1>r4 && r4>r8 && r8>r9 && r9>r10 && Math.abs(r10-r15) < 1e-8);
     await p.evaluate(() => map.jumpTo({center:[56.3,54.35],zoom:8}));
     await p.locator("#basins").selectOption("macro");
     await p.waitForFunction(() => map.isSourceLoaded("basins-macro"));
     assert(requests.some(r => /basins-macro-[0-9a-f]+\.png$/.test(r)));
     assert.equal(await p.locator("#basin-legend").isVisible(), true);
-    assert.equal(await p.evaluate(() => map.getLayoutProperty("basin-sub-fill","visibility")), "none");
+    assert.equal(await p.evaluate(() => !!map.getLayer("basin-sub-fill")), false);
     if (process.env.BASIN_SCREENSHOT) await p.screenshot({path:process.env.BASIN_SCREENSHOT + "-macro.png"});
     await p.locator("#basins").selectOption("sub");
     await p.waitForFunction(() => map.isSourceLoaded("basins-sub"));
