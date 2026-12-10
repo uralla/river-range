@@ -215,70 +215,86 @@ function addBasinOverlay(data, mode, before) {
   map.addLayer({id:layer, type:"raster", source,
     paint:{"raster-opacity":mode === "macro" ? .19 : .38, "raster-fade-duration":0}}, before);
 }
-const reliefLayer = "inzer-relief";
+const reliefLayer = "map-relief";
+const reliefStart = 8;
 function validRelief(data) {
   return typeof data?.image === "string" && /^inzer-relief-[a-f0-9]{16}\.png$/.test(data.image) &&
     Array.isArray(data.coordinates) && data.coordinates.length === 4 &&
     data.coordinates.every(point => Array.isArray(point) && point.length === 2 &&
       point.every(Number.isFinite) && Math.abs(point[0]) <= 180 && Math.abs(point[1]) <= 85.05);
 }
-async function addRelief(data, before, params) {
-  if (!validRelief(data)) return;
-  const control = $("relief-toggle");
+function validReliefTiles(data) {
+  const b = data?.bounds;
+  return typeof data?.release === "string" && safeRelease.test(data.release) &&
+    ["webp", "png"].includes(data.format ?? "png") &&
+    Number.isInteger(data.minzoom) && Number.isInteger(data.maxzoom) &&
+    data.minzoom >= 0 && data.minzoom <= data.maxzoom && data.maxzoom <= 18 &&
+    (b == null || (Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) &&
+      b[0] >= -180 && b[2] <= 180 && b[0] < b[2] &&
+      b[1] >= -85.051129 && b[3] <= 85.051129 && b[1] < b[3]));
+}
+async function optionalRelief(path) {
+  try {
+    const response = await fetch(absolute(path), {cache:"no-cache", signal:AbortSignal.timeout(8000)});
+    return response.ok ? await response.json() : null;
+  } catch { return null; }
+}
+async function addRelief(before) {
+  const data = await optionalRelief("relief-tiles.json");
+  const national = validReliefTiles(data);
+  const relief = national ? data : await optionalRelief("relief.json");
+  if (!(national || validRelief(relief))) return;
+
+  const start = national ? Math.max(reliefStart, relief.minzoom) : reliefStart;
+  const full = Math.max(start + .5, 10.5);
   const credit = $("relief-credit");
-  credit.querySelector("a").textContent = typeof data.credit === "string" ? data.credit.slice(0, 100) : "Источник DEM";
   let image;
-  let busy = false;
-  function show(visible) {
-    if (map.getLayer(reliefLayer)) {
-      map.setLayoutProperty(reliefLayer, "visibility", visible ? "visible" : "none");
-    }
-    credit.hidden = !visible;
-    if (visible) params.set("relief", "1"); else params.delete("relief");
-    const url = new URL(location.href);
-    if (visible) url.searchParams.set("relief", "1"); else url.searchParams.delete("relief");
-    history.replaceState(history.state, "", url);
-  }
-  async function apply() {
-    if (busy) return;
-    if (!control.checked) { show(false); return; }
-    control.disabled = true;
-    busy = true;
+  let ready = false;
+  const syncCredit = () => { credit.hidden = !ready || map.getZoom() <= start; };
+  async function addSource() {
     try {
-      if (!image) {
-        const response = await fetch(absolute(data.image), {signal:AbortSignal.timeout(8000)});
+      if (national) {
+        const tiles = absolute(`relief-tiles/${relief.release}/{z}/{x}/{y}.${relief.format ?? "png"}`)
+          .replaceAll("%7B", "{").replaceAll("%7D", "}");
+        map.addSource(reliefLayer, {type:"raster", tiles:[tiles], tileSize:256,
+          minzoom:relief.minzoom, maxzoom:relief.maxzoom, ...(relief.bounds ? {bounds:relief.bounds} : {})});
+      } else {
+        const response = await fetch(absolute(relief.image), {signal:AbortSignal.timeout(8000)});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const blob = await response.blob();
         const bitmap = await createImageBitmap(blob);
         bitmap.close();
         image = URL.createObjectURL(blob);
-        map.addSource(reliefLayer, {type:"image", url:image, coordinates:data.coordinates});
-        const below = map.getStyle().layers.find(layer =>
-          layer.id === before || Object.values(basinModeLayers).flat().includes(layer.id))?.id;
-        map.addLayer({id:reliefLayer, type:"raster", source:reliefLayer, minzoom:8,
-          paint:{
-            "raster-opacity":["interpolate",["linear"],["zoom"],8,0,10.5,1],
-            "raster-fade-duration":0
-          }}, below);
+        map.addSource(reliefLayer, {type:"image", url:image, coordinates:relief.coordinates});
       }
-      show(true);
+      const below = map.getStyle().layers.find(layer =>
+        layer.id === before || Object.values(basinModeLayers).flat().includes(layer.id))?.id;
+      map.addLayer({id:reliefLayer, type:"raster", source:reliefLayer, minzoom:start,
+        paint:{"raster-opacity":["interpolate",["linear"],["zoom"],start,0,full,1],
+          "raster-fade-duration":0}}, below ?? before);
+      const link = credit.querySelector("a");
+      link.textContent = typeof relief.credit === "string" ? relief.credit.slice(0, 100) : "Источник DEM";
+      link.href = absolute(national ? `relief-tiles/${relief.release}/credit.txt` : "relief-credit.txt");
+      ready = true;
+      map.on("zoom", syncCredit);
+      syncCredit();
     } catch (error) {
       if (map.getLayer(reliefLayer)) map.removeLayer(reliefLayer);
       if (map.getSource(reliefLayer)) map.removeSource(reliefLayer);
-      if (image) { URL.revokeObjectURL(image); image = undefined; }
-      control.checked = false;
-      show(false);
-      control.parentElement.title = "Подложка рельефа недоступна";
+      if (image) URL.revokeObjectURL(image);
       console.warn("Рельеф недоступен", error);
-    } finally {
-      busy = false;
-      control.disabled = false;
     }
   }
-  $("relief-control").hidden = false;
-  control.onchange = apply;
-  control.checked = params.get("relief") === "1";
-  await apply();
+  if (national || map.getZoom() >= start) {
+    await addSource();
+  } else {
+    const onZoom = () => {
+      if (map.getZoom() < start) return;
+      map.off("zoom", onZoom);
+      void addSource();
+    };
+    map.on("zoom", onZoom);
+  }
 }
 function releaseBasin(meta) {
   if (meta.audit_kind !== "basin-scales") return null;
@@ -294,8 +310,6 @@ async function start() {
   const params = new URLSearchParams(location.search);
   const showAudit = params.get("audit") === "1";
   const basinData = fetch(absolute("basin-overlay.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
-    .then(r => r.ok ? r.json() : null).catch(() => null);
-  const shadeData = fetch(absolute("relief.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
     .then(r => r.ok ? r.json() : null).catch(() => null);
   const placeData = fetch(absolute("places.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
     .then(r => r.ok ? r.json() : null).catch(() => null);
@@ -364,6 +378,8 @@ async function start() {
   map.addControl(new maplibregl.NavigationControl({showCompass: false}));
   map.addControl(new maplibregl.ScaleControl({unit: "metric"}), "bottom-right");
   map.on("error", event => {
+    if (event.sourceId === reliefLayer || event.source?.id === reliefLayer ||
+        event.error?.url?.includes("/relief-tiles/")) return; // Optional sparse relief.
     if (event.error?.status === 404 && event.tile) return; // No river in a sparse tile.
     message("Часть карты недоступна. Попробуйте обновить страницу.");
     console.warn(event.error);
@@ -401,7 +417,7 @@ async function start() {
     }
     placeData.then(data => addPlaces(data, "river-" + labelTiers[0][0] + "-name", params))
       .catch(error => console.warn("Слой ориентиров недоступен", error));
-    shadeData.then(data => addRelief(data, ids[0], params));
+    void addRelief(ids[0]);
     const selectBasins = $("basins");
     const options = Object.fromEntries([...selectBasins.options].map(option => [option.value, option]));
     options.macro.disabled = !current.macroBasins?.length;
