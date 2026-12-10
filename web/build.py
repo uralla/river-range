@@ -83,6 +83,25 @@ def build(args):
     destination = releases / args.release
     if destination.exists():
         raise ValueError(f"Выпуск уже существует: {destination}. Используйте новый идентификатор.")
+    if args.no_activate and not (args.root / "current.json").is_file():
+        raise ValueError("Для отдельного кандидата сначала нужен действующий выпуск")
+    audit = None
+    if args.audit:
+        if args.audit.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("Отчёт больше 16 МиБ")
+        audit = json.loads(args.audit.read_text(encoding="utf-8"))
+        if not isinstance(audit, dict) or audit.get("type") != "FeatureCollection" or not isinstance(audit.get("features"), list):
+            raise ValueError("Ожидается отчёт river_quality_audit.py в формате GeoJSON")
+        for f in audit["features"]:
+            if not isinstance(f, dict) or f.get("type") != "Feature" or not isinstance(f.get("geometry"), dict):
+                raise ValueError("Некорректная запись отчёта")
+            geometry = f["geometry"]
+            xy = geometry.get("coordinates")
+            if (geometry.get("type") != "Point" or not isinstance(xy, list) or len(xy) != 2 or
+                not all(isinstance(v, (float, int)) and math.isfinite(v) for v in xy) or
+                not (-180 <= xy[0] <= 180 and -90 <= xy[1] <= 90) or
+                not isinstance(f.get("properties"), dict)):
+                raise ValueError("Отчёт должен содержать только точки с корректными координатами")
     # Staging is a private sibling of the served directory, on the same filesystem.
     with tempfile.TemporaryDirectory(prefix=".map-build-", dir=args.root.parent) as temp:
         temp = Path(temp)
@@ -146,6 +165,9 @@ def build(args):
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
                 "features": totals, "hasBasin": has_basin}
+        if audit is not None:
+            meta["audit_points"] = len(audit["features"])
+            (tiles / "audit.geojson").write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         (tiles / "manifest.json").write_text(json.dumps(meta) + "\n")
         for name in ("index.html", "map.css", "map.js"):
             shutil.copyfile(HERE / name, temp / name)
@@ -169,8 +191,9 @@ def build(args):
         for name in ("index.html", "map.css", "map.js", "control.json"):
             (temp / name).replace(args.root / name)
         tiles.rename(destination)
-        (temp / "current.json").write_text(json.dumps(current) + "\n")
-        (temp / "current.json").replace(args.root / "current.json")
+        if not args.no_activate:
+            (temp / "current.json").write_text(json.dumps(current) + "\n")
+            (temp / "current.json").replace(args.root / "current.json")
         print(json.dumps(meta, ensure_ascii=False))
 
 
@@ -180,6 +203,8 @@ def main():
     parser.add_argument("--layer", required=True)
     parser.add_argument("--root", required=True, type=Path, help="Отдельный HTTP-каталог")
     parser.add_argument("--release", required=True, help="Новый идентификатор выпуска")
+    parser.add_argument("--audit", type=Path, help="GeoJSON с точками исходных расхождений")
+    parser.add_argument("--no-activate", action="store_true", help="Не менять активный выпуск")
     parser.add_argument("--maxzoom", type=int, choices=range(11, 15), default=13)
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),
                         help="Отбор линий по WGS84; целые пересекающие линии сохраняются")

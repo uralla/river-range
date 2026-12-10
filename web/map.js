@@ -74,7 +74,7 @@ async function start() {
     message("Часть карты недоступна. Попробуйте обновить страницу.");
     console.warn(event.error);
   });
-  map.on("load", () => {
+  map.on("load", async () => {
     const ids = [];
     // Late-tier features are physically absent in lower-zoom tiles.
     const add = (mode, minimum) => map.addSource(mode, {
@@ -109,13 +109,56 @@ async function start() {
     $("all").onchange = () => map.setMinZoom($("all").checked ? 11 : 5);
     $("all").onchange();
     $("reset").onclick = () => { $("all").checked = false; $("all").onchange(); popup?.remove(); fit(); };
+    let auditPoints = [];
+    const auditLayer = "audit-points";
+    if (current.audit_points > 0) {
+      try {
+        const data = await json(`river-tiles/${current.release}/audit.geojson`);
+        auditPoints = data.features;
+        $("audit-control").hidden = false;
+        map.addSource("audit", {type:"geojson", data:{
+          type:"FeatureCollection", features:auditPoints.map((f, index) => ({
+            type: "Feature", geometry:f.geometry,
+            properties:{index, evidence:f.properties.evidence || ""}
+          }))
+        }});
+        map.addLayer({id:auditLayer, type:"circle", source:"audit", minzoom:6,
+          paint:{"circle-radius":["interpolate",["linear"],["zoom"],6,3,11,5,15,7],
+            "circle-color":["case",["==",["get","evidence"],"same_directed_osm_way"],"#8653a3","#b7520a"],
+            "circle-stroke-color":"#fff", "circle-stroke-width":1.2}});
+        $("audit").onchange = () => {
+          map.setLayoutProperty(auditLayer, "visibility", $("audit").checked ? "visible" : "none");
+          popup?.remove();
+        };
+        $("audit").onchange();
+      } catch (error) {
+        $("audit-control").hidden = true;
+        message("Выпуск открыт, но точки проверки не загрузились.");
+        console.warn(error);
+      }
+    }
+    const hitLayers = () => $("audit").checked && map.getLayer(auditLayer) ? [auditLayer, ...ids] : ids;
     map.on("mousemove", e => {
-      map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, {layers: ids}).length ? "pointer" : "";
+      map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, {layers: hitLayers()}).length ? "pointer" : "";
     });
     map.on("click", e => {
       const {x,y} = e.point;
-      const feature = map.queryRenderedFeatures([[x-5,y-5],[x+5,y+5]], {layers:ids})[0];
+      const feature = map.queryRenderedFeatures([[x-5,y-5],[x+5,y+5]], {layers:hitLayers()})[0];
       if (!feature) return;
+      if (feature.layer.id === auditLayer) {
+        const item = auditPoints[Number(feature.properties.index)];
+        if (!item) return;
+        const p = item.properties;
+        const line = edge => `${edge.name || "Без названия"}: ранг ${edge.rank ?? "нет"}, ${edge.network_km == null ? "длина не указана" : Number(edge.network_km).toFixed(2) + " км сети"} · OSM ${edge.osm_way_id || "нет"}`;
+        const incoming = Array.isArray(p.incoming) ? p.incoming : [];
+        show(item.geometry.coordinates, "Расхождение в исходном расчёте", [
+          ...incoming.map(edge => "Вход: " + line(edge)),
+          ...(p.outgoing ? ["Выход: " + line(p.outgoing)] : []),
+          p.evidence === "same_directed_osm_way" ? "Направление подтверждено исходной линией OSM." : "Требует проверки.",
+          "Текущий ранг можно проверить по самой линии, отключив точки."
+        ]);
+        return;
+      }
       const p = feature.properties;
       const lines = [
         `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${p.basin_id || "нет"}`,
@@ -129,7 +172,9 @@ async function start() {
       lines.push(`${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`);
       show(e.lngLat, p.name || "Без названия", lines);
     });
-    message(`Выпуск: ${current.release}${current.hasBasin ? "" : " · без бассейнов"}`);
+    if (!current.audit_points || map.getLayer(auditLayer)) {
+      message(`Выпуск: ${current.release}${current.hasBasin ? "" : " · без бассейнов"}${current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
+    }
   });
   try {
     const reference = await json("control.json");

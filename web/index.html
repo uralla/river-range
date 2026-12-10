@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="assets/maplibre-gl.css">
   <link rel="stylesheet" href="map.css">
   <script defer src="assets/maplibre-gl.js"></script>
-  <script defer src="map.js"></script>
+  <script defer src="map.js?v=3"></script>
 </head>
 <body>
   <header>
@@ -17,6 +17,7 @@
       <label>Контрольная точка <select id="checks"><option value="">Выбрать…</option></select></label>
       <label><input id="all" type="checkbox"> Масштаб деталей</label>
       <label><input id="basins" type="checkbox"> Цвета бассейнов</label>
+      <label id="audit-control" hidden><input id="audit" type="checkbox" checked> Точки проверки</label>
       <button id="reset" type="button">Вся область</button>
     </div>
   </header>

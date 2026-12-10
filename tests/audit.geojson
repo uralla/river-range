@@ -1,0 +1,1 @@
+{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[56.6,54.6]},"properties":{"kind":"cross_basin_rank_drop","evidence":"same_directed_osm_way","rank_drop":8,"incoming":[{"name":"Белая","rank":9,"network_km":403.8,"osm_way_id":"123"}],"outgoing":{"name":"Белая","rank":1,"network_km":0.5,"osm_way_id":"123"}}}]}
