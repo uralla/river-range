@@ -21,3 +21,9 @@ aside {position:absolute; bottom:1.55rem; left:.6rem; width:min(21rem,calc(100% 
 .scale-clear {color:#11685d; font-weight:650}
 .scale-review {color:#995119; font-weight:650}
 #scale-checks {max-width: min(17rem, 70vw)}
+
+footer {padding:.4rem 1rem; background:#fff; font-size:.8rem}
+footer a,.ranked-download[href] {color:#11685d}
+.ranked-download {font-size:.875rem}
+.ranked-download[aria-disabled="true"] {color:#57696b; cursor:default}
+#source {max-width: min(18rem, 75vw)}

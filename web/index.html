@@ -3,17 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Реки Южного Урала · River Range</title>
+  <title>Ранжирование рек · River Range</title>
   <link rel="stylesheet" href="assets/maplibre-gl.css">
-  <link rel="stylesheet" href="map.css?v=6">
+  <link rel="stylesheet" href="map.css?v=7">
   <script defer src="assets/maplibre-gl.js"></script>
-  <script defer src="map.js?v=14"></script>
+  <script defer src="map.js?v=15"></script>
 </head>
 <body>
   <header>
-    <div><h1>Реки Южного Урала</h1><p>River Range · проверка ранжирования</p></div>
+    <div><h1>Ранжирование рек</h1></div>
     <div class="tools">
-      <label>Выпуск <select id="release" aria-label="Выпуск"></select></label>
+      <label>Исходный дамп <select id="source" disabled></select></label>
+      <label id="release-control" hidden>Тестовая сборка <select id="release"></select></label>
+      <a id="ranked-download" class="ranked-download" role="link" aria-disabled="true">Скачать файл с рангами</a>
       <label id="reference-control" hidden>Контрольная точка <select id="checks"><option value="">Выбрать…</option></select></label>
       <label><input id="all" type="checkbox"> Масштаб деталей</label>
       <label>Окраска <select id="basins">
@@ -29,7 +31,7 @@
   </header>
   <main>
     <div id="map" aria-label="Карта речной сети"></div>
-    <aside><p id="status" role="status">Загружаю выпуск…</p>
+    <aside><p id="status" role="status">Загружаю карту…</p>
       <p>Толщина линии: ранг. Нажмите на реку, чтобы увидеть её данные.</p>
       <p id="scale-legend" hidden>Независимый расчёт: <span class="scale-clear">подтверждено</span> · <span class="scale-review">требует проверки</span>.</p>
       <p id="basin-legend" hidden aria-label="Цвета крупных бассейнов"></p>
@@ -37,5 +39,6 @@
       <p class="attribution">Данные: <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a><span id="hydro-credit" hidden> · <a href="https://www.hydrosheds.org/products/hydrobasins">HydroBASINS · HydroSHEDS v1 © WWF (2006–2022)</a></span><span id="places-credit" hidden> · Населённые пункты: <a href="https://www.geonames.org/">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)</span></p>
     </aside>
   </main>
+  <footer><a href="https://github.com/uralla/river-range">GitHub: документация и задачи проекта</a></footer>
 </body>
 </html>

@@ -4,6 +4,10 @@ const $ = id => document.getElementById(id);
 const status = $("status");
 const riverColor = "#00687f";
 const macro = {belaya:["Белая","#176b87"], kama:["Кама","#357858"], ural:["Урал","#925e35"], other:["Прочие / не определены","#75838a"]};
+// A null release follows current.json while the national dataset is not published.
+const sources = [
+  {id:"russia", label:"russia-latest.osm.pbf", release:null, download:null}
+];
 const safeRelease = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const rank = ["coalesce", ["to-number", ["get", "river_index"], 0], 0];
 const byRank = (...stops) => ["interpolate", ["linear"], rank, ...stops];
@@ -172,26 +176,55 @@ async function start() {
   const placeData = fetch(absolute("places.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
     .then(r => r.ok ? r.json() : null).catch(() => null);
   const latest = await json("current.json");
+  const sourceControl = $("source");
   const selection = params.get("release");
   if (selection && !safeRelease.test(selection)) throw new Error("Недопустимый выпуск");
-  current = selection && selection !== latest.release ?
-    await json(`river-tiles/${selection}/manifest.json`) : latest;
-  if (!safeRelease.test(current.release)) throw new Error("Некорректный манифест выпуска");
-  const extra = (params.get("compare") || "").split(",").filter(v => safeRelease.test(v)).slice(0, 5);
-  const recent = (latest.recent || []).filter(v => safeRelease.test(v));
-  for (const id of new Set([latest.release, current.release, ...recent, ...extra])) {
-    $("release").add(new Option(id, id, false, id === current.release));
+  const selectedSource = sources.find(entry => entry.id === params.get("source")) ||
+    (selection && sources.find(entry => entry.release === selection)) || sources[0];
+  const release = selection || selectedSource.release || latest.release;
+  if (!safeRelease.test(release)) throw new Error("Некорректный манифест выпуска");
+  current = release === latest.release ? latest : await json(`river-tiles/${release}/manifest.json`);
+  if (current.release !== release) throw new Error("Некорректный манифест выпуска");
+  for (const entry of sources) {
+    sourceControl.add(new Option(entry.label, entry.id, false, entry === selectedSource));
   }
-  $("release").onchange = () => {
-    params.set("release", $("release").value);
-    params.set("compare", [...$("release").options].map(option => option.value).join(","));
+  sourceControl.disabled = sources.length < 2;
+  const download = $("ranked-download");
+  // Do not offer the currently selected archive when viewing a historic build.
+  if (!selection && selectedSource.release &&
+      /^downloads\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.gpkg$/.test(selectedSource.download ?? "")) {
+    download.href = absolute(selectedSource.download);
+    download.download = "";
+    download.removeAttribute("aria-disabled");
+  }
+  function reload() {
     if ($("all").checked) params.set("all", "1"); else params.delete("all");
     params.set("basins", $("basins").value);
     if (!$("places-control").hidden) {
       if ($("places-toggle").checked) params.delete("places"); else params.set("places", "0");
     }
     location.search = params.toString();
+  }
+  sourceControl.onchange = () => {
+    params.set("source", sourceControl.value);
+    params.delete("release");
+    params.delete("compare");
+    reload();
   };
+  // Keep selection of previous builds on explicit QA links, not in the main UI.
+  if (showAudit || params.has("compare")) {
+    const control = $("release");
+    const extra = (params.get("compare") || "").split(",").filter(id => safeRelease.test(id)).slice(0, 5);
+    const recent = (latest.recent || []).filter(id => safeRelease.test(id));
+    for (const id of new Set([latest.release, current.release, ...recent, ...extra])) {
+      control.add(new Option(id, id, false, id === current.release));
+    }
+    $("release-control").hidden = false;
+    control.onchange = () => {
+      params.set("release", control.value);
+      reload();
+    };
+  }
   $("all").checked = params.get("all") === "1";
   const legacyMode = params.get("basins");
   const defaultMode = current.macroBasins?.length ? "macro" : "none";
@@ -383,7 +416,7 @@ async function start() {
       show(e.lngLat, p.name || "Без названия", lines);
     });
     if (!showAudit || !current.audit_points || map.getLayer(auditLayer)) {
-      message(`Выпуск: ${current.release}${scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${showAudit && current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
+      message(`${selection || !selectedSource.release ? "Предпросмотр: " + current.release : selectedSource.label}${scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${showAudit && current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
     }
   });
   if (!showAudit) return;

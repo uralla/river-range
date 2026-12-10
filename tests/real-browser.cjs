@@ -32,7 +32,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     assert.ok(test.upstream);
     assert.ok(test.labels > 0, "Cyrillic labels not rendered");
     assert.deepEqual(errors, []);
-    assert.match(await p.locator("#status").innerText(), /^Выпуск:/);
+    assert.match(await p.locator("#status").innerText(), /^Предпросмотр:/);
     console.log("Южный Урал, контрольная точка на Белой:", JSON.stringify(test));
   } finally { await b.close(); }
 })().catch(err => {console.error(err); process.exitCode = 1});
