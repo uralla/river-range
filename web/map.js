@@ -5,7 +5,7 @@ const status = $("status");
 const colors = ["#00687f", "#9b4b22", "#6750a4", "#1a7251", "#a83e6f", "#3555a2", "#785416"];
 const safeRelease = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const rank = ["coalesce", ["to-number", ["get", "river_index"], 0], 0];
-const names = {main: "крупные", tributaries: "притоки", details: "ручьи и прочие"};
+const names = {river: "река", stream: "ручей", canal: "канал", ditch: "канава", drain: "дренаж"};
 const checks = {confirmed_continuation: "переход между суббассейнами", mapped_headwater: "контроль истока"};
 const base = new URL(".", location.href);
 const absolute = path => new URL(path, base).href;
@@ -53,9 +53,12 @@ async function start() {
     params.set("release", $("release").value);
     params.set("compare", [...$("release").options].map(option => option.value).join(","));
     if ($("all").checked) params.set("all", "1"); else params.delete("all");
+    if ($("basins").checked) params.set("basins", "1"); else params.delete("basins");
     location.search = params.toString();
   };
   $("all").checked = params.get("all") === "1";
+  $("basins").checked = params.get("basins") === "1" && current.hasBasin;
+  $("basins").disabled = !current.hasBasin;
   const extent = [[current.bounds[0], current.bounds[1]], [current.bounds[2], current.bounds[3]]];
   map = new maplibregl.Map({
     container: "map", attributionControl: false, bounds: extent, fitBoundsOptions: {padding: 48, maxZoom: 12},
@@ -91,8 +94,8 @@ async function start() {
       const id = "river-" + layer;
       ids.push(id);
       map.addLayer({id, type:"line", source:"normal", "source-layer":layer, minzoom,
-        paint: {"line-color": color,
-          "line-width": ["interpolate", ["linear"], rank, 0, .6, 1, .95, 4, 1.5, 7, 2.7, 11, 4.6, 18, 7],
+        paint: {"line-color": $("basins").checked ? color : colors[0],
+          "line-width": ["interpolate", ["linear"], rank, 0, 1, 1, 1.2, 4, 1.65, 7, 2.5, 11, 3.8, 18, 5.5],
           "line-opacity": .88}, layout: {"line-cap": "round", "line-join": "round"}});
       map.addLayer({id: id + "-name", type:"symbol", source:"normal", "source-layer":layer,
         minzoom: Math.max(10, minzoom + 1), filter: ["has", "name"],
@@ -100,6 +103,9 @@ async function start() {
           "text-font":["sans-serif"], "symbol-spacing":300},
         paint: {"text-color":"#184655", "text-halo-color":"#ecf1e7", "text-halo-width":1.5}});
     }
+    $("basins").onchange = () => {
+      for (const id of ids) map.setPaintProperty(id, "line-color", $("basins").checked ? color : colors[0]);
+    };
     $("all").onchange = () => map.setMinZoom($("all").checked ? 11 : 5);
     $("all").onchange();
     $("reset").onclick = () => { $("all").checked = false; $("all").onchange(); popup?.remove(); fit(); };
@@ -113,7 +119,7 @@ async function start() {
       const p = feature.properties;
       const lines = [
         `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${p.basin_id || "нет"}`,
-        `Слой: ${names[feature.sourceLayer] || feature.sourceLayer} · OSM ID: ${p.osm_id || "нет"}`
+        `Слой: ${names[p.waterway] || p.waterway || "нет"} · OSM ID: ${p.osm_id || "нет"}`
       ];
       if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);
       if (p.upstream_unique_km != null) lines.push(`Сеть выше по течению: ${p.upstream_unique_km.toFixed(3)} км`);

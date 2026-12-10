@@ -13,6 +13,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await p.locator("#checks").selectOption({label:"Белая · 1"});
     await p.locator(".maplibregl-popup").getByText("Старый расчёт выше и ниже по течению: 9 → 1.").waitFor();
     await p.locator(".maplibregl-popup-close-button").click();
+    await p.evaluate(() => map.jumpTo({zoom: 10}));
+    await p.waitForFunction(() => map.loaded() && [1, 9].every(rank =>
+      map.queryRenderedFeatures({layers:["river-main"]}).some(f =>
+        f.properties.name === "Белая" && f.properties.river_index === rank)));
+    await p.evaluate(() => map.jumpTo({zoom: 13}));
     await p.waitForFunction(() => map.loaded() && map.queryRenderedFeatures({layers:["river-main","river-details"]}).some(f => f.properties.name === "Белая"));
     const test = await p.evaluate(() => {
       const fs = map.queryRenderedFeatures({layers:["river-main","river-details","river-tributaries"]});

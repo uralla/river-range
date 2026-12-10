@@ -108,9 +108,10 @@ def build(args):
                 continue
             if ogr.GT_Flatten(geom.GetGeometryType()) not in (ogr.wkbLineString, ogr.wkbMultiLineString):
                 raise ValueError("Ожидалась линейная геометрия; проверьте слой.")
-            rank = row["river_index"]
-            tier = "main" if rank is not None and rank >= 7 else (
-                "tributaries" if rank is not None and rank >= 4 else "details")
+            # Zoom must not change in the middle of a mapped river when the
+            # computed rank changes. Rank is a visual width, not a visibility gate.
+            waterway = row["waterway"]
+            tier = {"river": "main", "stream": "tributaries"}.get(waterway, "details")
             if tier not in tiers:
                 continue
             dst = tiers[tier]

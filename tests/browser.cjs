@@ -14,6 +14,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await p.goto(url);
     await p.waitForFunction(() => window.document.querySelector("#status").textContent.startsWith("Выпуск:"));
     await p.waitForFunction(() => map.loaded() && map.queryRenderedFeatures({layers:["river-main"]}).length > 0);
+    await p.evaluate(() => map.jumpTo({center:[56.62,54.55], zoom:7}));
+    await p.waitForFunction(() => map.loaded() && [1,9].every(rank => map.queryRenderedFeatures({layers:["river-main"]}).some(f => f.properties.name === "Белая" && f.properties.river_index === rank)));
+    await p.locator("#basins").check();
+    assert.equal(await p.evaluate(() => map.getPaintProperty("river-main","line-color")[0]), "case");
+    await p.locator("#basins").uncheck();
     const pt = await p.evaluate(() => {
       const px = map.project([56.5, 54.5]);
       return [px.x,px.y + document.querySelector("#map").getBoundingClientRect().top];
