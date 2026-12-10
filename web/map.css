@@ -1,0 +1,15 @@
+:root {font: 16px/1.4 system-ui, sans-serif; color: #172f34; background: #f3f5ef}
+* {box-sizing: border-box}
+body {margin: 0; height: 100dvh; display: flex; flex-direction: column}
+header {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.75rem 2rem; padding:.75rem 1rem; background:#fff}
+h1 {font-size:clamp(1.05rem,3vw,1.55rem); margin:0}
+p {margin:.3em 0}
+.tools {display:flex; gap:.55rem 1rem; align-items:center; flex-wrap:wrap}
+.tools label {font-size:.875rem}
+button,select {font:inherit; border:1px solid #879c9c; border-radius:.3rem; padding:.25rem .4rem; background:#fff; color:inherit}
+main {position:relative; flex:1; min-height:17rem}
+#map {position:absolute; inset:0}
+aside {position:absolute; bottom:1.55rem; left:.6rem; width:min(21rem,calc(100% - 1.2rem)); padding:.4rem .65rem; background:#fffffff5; box-shadow:0 1px 5px #172f3433; border-radius:.3rem; font-size:.8rem}
+#status {font-weight:650}
+.attribution {font-size:.73rem}
+.maplibregl-popup-content {max-width:19rem; color:#172f34}

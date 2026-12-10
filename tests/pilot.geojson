@@ -1,0 +1,5 @@
+{"type":"FeatureCollection","features":[
+{"type":"Feature","properties":{"name":"Белая","waterway":"river","river_index":9,"basin_id":"10001","osm_id":"123"},"geometry":{"type":"LineString","coordinates":[[56.18,54.15],[56.25,54.2],[56.5,54.5],[56.6,54.6]]}},
+{"type":"Feature","properties":{"name":"Приток","waterway":"river","river_index":4,"basin_id":"10002","osm_id":"124"},"geometry":{"type":"LineString","coordinates":[[57.1,54.75],[56.8,54.57],[56.5,54.5]]}},
+{"type":"Feature","properties":{"name":"Ручей","waterway":"stream","river_index":1,"basin_id":null,"osm_id":"125"},"geometry":{"type":"MultiLineString","coordinates":[[[56.41,54.64],[56.425,54.64],[56.44,54.65]]]}}
+]}

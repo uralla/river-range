@@ -1,0 +1,16 @@
+# Проверка карты
+
+```bash
+tmp=$(mktemp -d)
+ogr2ogr "$tmp/fixture.gpkg" tests/pilot.geojson -nln ranked_baseline
+for release in fixture candidate; do
+  /usr/bin/python3 web/build.py "$tmp/fixture.gpkg" --layer ranked_baseline \
+    --root "$tmp/http" --release "$release" --maxzoom 12
+done
+python3 -m http.server 18769 --bind 127.0.0.1 --directory "$tmp/http"
+```
+
+В другом терминале: `node tests/browser.cjs` (Playwright и Chromium должны быть установлены).
+Для полного пилота соберите свой `south-ural-test-multi.gpkg` и передайте его локальный адрес
+через `PILOT_URL` в `node tests/real-browser.cjs`. Тест проверяет слои и подписи на Белой,
+но не доказывает правильность самого расчёта.

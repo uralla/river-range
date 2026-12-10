@@ -1,0 +1,13 @@
+[Unit]
+Description=River Range local map preview
+ConditionPathExists=/mnt/nod/river-range/work/map-http/current.json
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -m http.server 18769 --bind 127.0.0.1 --directory /mnt/nod/river-range/work/map-http
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Build a static pilot map from an already calculated GeoPackage."""
+import argparse
+import base64
+import fcntl
+import hashlib
+import io
+import json
+import math
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+from urllib.request import urlopen
+
+from osgeo import ogr, osr
+
+HERE = Path(__file__).resolve().parent
+VERSION = "5.24.1"
+INTEGRITY = "HyiYBwtsbk3L1n1EPLJHWqdoyMiF80n7tEYXFZyu2m1TjvaNx6KMLiFeDdmszt1/mq2zvsR1TJuX/NMu5BonXQ=="
+NUMERIC = ("river_index", "raw_index", "upstream_unique_km", "length_m")
+TEXT_FIELDS = ("name", "waterway", "basin_id", "osm_id", "rank_status", "braid_id")
+ASSETS = {"maplibre-gl.js": "dist/maplibre-gl.js",
+          "maplibre-gl.css": "dist/maplibre-gl.css", "LICENSE.txt": "LICENSE.txt"}
+LAYERS = {"main": {"minzoom": 5}, "tributaries": {"minzoom": 8},
+          "details": {"minzoom": 11}}
+
+
+def vendor(cache, target):
+    archive = cache / f"maplibre-gl-{VERSION}.tgz"
+    url = f"https://registry.npmjs.org/maplibre-gl/-/{archive.name}"
+    if archive.exists():
+        data = archive.read_bytes()
+    else:
+        with urlopen(url, timeout=30) as response:
+            data = response.read(24 * 1024 * 1024)
+    if base64.b64encode(hashlib.sha512(data).digest()).decode() != INTEGRITY:
+        raise ValueError(f"Контрольная сумма MapLibre не совпала: {archive}")
+    if not archive.exists():
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=cache, delete=False) as f:
+            f.write(data)
+        Path(f.name).replace(archive)
+    target.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        for name, member in ASSETS.items():
+            (target / name).write_bytes(tar.extractfile(f"package/{member}").read())
+
+
+def build(args):
+    ogr.UseExceptions()
+    source = ogr.Open(str(args.gpkg), 0)
+    if source is None:
+        raise ValueError("Исходный GeoPackage не открылся")
+    layer = source.GetLayerByName(args.layer)
+    if layer is None:
+        raise ValueError("Слой не найден. Проверьте имена через ogrinfo -ro -so -al.")
+    fields = {f.GetName() for f in layer.schema}
+    if not {"river_index", "name", "waterway"} <= fields:
+        raise ValueError("Нужны поля river_index, name и waterway")
+    srs = layer.GetSpatialRef()
+    if not srs:
+        raise ValueError("У входного слоя нет системы координат")
+    srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    wgs = osr.SpatialReference()
+    wgs.ImportFromEPSG(4326)
+    wgs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    if args.bbox:
+        reverse = osr.CoordinateTransformation(wgs, srs)
+        layer.SetSpatialFilterRect(*reverse.TransformBounds(*args.bbox, 21))
+    extent = layer.GetExtent()
+    extent = osr.CoordinateTransformation(srs, wgs).TransformBounds(
+        extent[0], extent[2], extent[1], extent[3], 21)
+    bounds = args.bbox or list(extent)
+    if not all(map(math.isfinite, bounds)) or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+        raise ValueError("Нет непустых границ слоя")
+    args.root.mkdir(parents=True, exist_ok=True)
+    releases = args.root / "river-tiles"
+    releases.mkdir(exist_ok=True)
+    destination = releases / args.release
+    if destination.exists():
+        raise ValueError(f"Выпуск уже существует: {destination}. Используйте новый идентификатор.")
+    # Staging is a private sibling of the served directory, on the same filesystem.
+    with tempfile.TemporaryDirectory(prefix=".map-build-", dir=args.root.parent) as temp:
+        temp = Path(temp)
+        vendor(args.root.parent / "map-cache", temp / "vendor")
+        intermediate = temp / "tiers.gpkg"
+        ds = ogr.GetDriverByName("GPKG").CreateDataSource(str(intermediate))
+        tiers = {}
+        for name, conf in LAYERS.items():
+            if conf["minzoom"] > args.maxzoom:
+                continue
+            dst = ds.CreateLayer(name, srs, ogr.wkbUnknown)
+            for column in NUMERIC:
+                dst.CreateField(ogr.FieldDefn(column, ogr.OFTReal))
+            for column in TEXT_FIELDS:
+                dst.CreateField(ogr.FieldDefn(column, ogr.OFTString))
+            tiers[name] = dst
+        totals = dict.fromkeys(tiers, 0)
+        has_basin = False
+        ds.StartTransaction()
+        for row in layer:
+            geom = row.GetGeometryRef()
+            if geom is None or geom.IsEmpty():
+                continue
+            if ogr.GT_Flatten(geom.GetGeometryType()) not in (ogr.wkbLineString, ogr.wkbMultiLineString):
+                raise ValueError("Ожидалась линейная геометрия; проверьте слой.")
+            rank = row["river_index"]
+            tier = "main" if rank is not None and rank >= 7 else (
+                "tributaries" if rank is not None and rank >= 4 else "details")
+            if tier not in tiers:
+                continue
+            dst = tiers[tier]
+            f = ogr.Feature(dst.GetLayerDefn())
+            for column in NUMERIC:
+                if column in fields:
+                    number = row[column]
+                    if number is not None and math.isfinite(number):
+                        f.SetField(column, float(number))
+            for column in TEXT_FIELDS:
+                if column in fields and row[column] is not None:
+                    f.SetField(column, str(row[column]))
+                    has_basin |= column == "basin_id" and str(row[column]) != ""
+            f.SetGeometry(geom)
+            dst.CreateFeature(f)
+            totals[tier] += 1
+        ds.CommitTransaction()
+        tiers.clear()
+        ds = None
+        active = [name for name, count in totals.items() if count]
+        if not active:
+            raise ValueError("В выбранной области нет линий подходящего ранга")
+        tiles = temp / "tiles"
+        subprocess.run(["ogr2ogr", "-f", "MVT", str(tiles), str(intermediate), *active,
+                        "-dsco", "FORMAT=DIRECTORY", "-dsco", "TILE_EXTENSION=mvt",
+                        "-dsco", "COMPRESS=NO", "-dsco", "MINZOOM=5",
+                        "-dsco", f"MAXZOOM={args.maxzoom}", "-dsco", "SIMPLIFICATION=1",
+                        "-dsco", "SIMPLIFICATION_MAX_ZOOM=0", "-dsco",
+                        "CONF=" + json.dumps({n: LAYERS[n] for n in active})], check=True)
+        if not any(tiles.glob("*/*/*.mvt")):
+            raise ValueError("GDAL не создал ни одного тайла")
+        meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
+                "layers": {n: LAYERS[n]["minzoom"] for n in active},
+                "features": totals, "hasBasin": has_basin}
+        (tiles / "manifest.json").write_text(json.dumps(meta) + "\n")
+        for name in ("index.html", "map.css", "map.js"):
+            shutil.copyfile(HERE / name, temp / name)
+        shutil.copyfile(HERE.parent / "data-reference/south-ural-rivers.json", temp / "control.json")
+        # No source paths, database, build logs or temporary files enter the HTTP root.
+        for path in tiles.rglob("*"):
+            if not (stat.S_ISDIR(path.lstat().st_mode) or stat.S_ISREG(path.lstat().st_mode)):
+                raise ValueError("Необычный тип файла в каталоге тайлов")
+        previous = args.root / "current.json"
+        recent = []
+        if previous.is_file():
+            last = json.loads(previous.read_text())
+            recent = [last["release"], *last.get("recent", [])]
+        current = {**meta, "recent": list(dict.fromkeys(recent))[:8]}
+        assets = args.root / "assets"
+        if not assets.exists():
+            (temp / "vendor").rename(assets)
+        else:
+            for name in ASSETS:
+                (temp / "vendor" / name).replace(assets / name)
+        for name in ("index.html", "map.css", "map.js", "control.json"):
+            (temp / name).replace(args.root / name)
+        tiles.rename(destination)
+        (temp / "current.json").write_text(json.dumps(current) + "\n")
+        (temp / "current.json").replace(args.root / "current.json")
+        print(json.dumps(meta, ensure_ascii=False))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("gpkg", type=Path)
+    parser.add_argument("--layer", required=True)
+    parser.add_argument("--root", required=True, type=Path, help="Отдельный HTTP-каталог")
+    parser.add_argument("--release", required=True, help="Новый идентификатор выпуска")
+    parser.add_argument("--maxzoom", type=int, choices=range(11, 15), default=13)
+    parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),
+                        help="Отбор линий по WGS84; целые пересекающие линии сохраняются")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.release):
+        parser.error("Неподходящий идентификатор выпуска")
+    if args.bbox:
+        w, s, e, n = args.bbox
+        if not (-180 <= w < e <= 180 and -85 <= s < n <= 85):
+            parser.error("Неподходящие границы WGS84")
+    try:
+        args.root = args.root.resolve()
+        args.root.parent.mkdir(parents=True, exist_ok=True)
+        with (args.root.parent / (args.root.name + ".build.lock")).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            build(args)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as err:
+        parser.exit(1, f"Карта не собрана: {err}\n")
+
+
+if __name__ == "__main__":
+    main()

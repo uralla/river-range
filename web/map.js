@@ -1,0 +1,146 @@
+"use strict";
+
+const $ = id => document.getElementById(id);
+const status = $("status");
+const colors = ["#00687f", "#9b4b22", "#6750a4", "#1a7251", "#a83e6f", "#3555a2", "#785416"];
+const safeRelease = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const rank = ["coalesce", ["to-number", ["get", "river_index"], 0], 0];
+const names = {main: "крупные", tributaries: "притоки", details: "ручьи и прочие"};
+const checks = {confirmed_continuation: "переход между суббассейнами", mapped_headwater: "контроль истока"};
+const base = new URL(".", location.href);
+const absolute = path => new URL(path, base).href;
+let map, current, popup;
+
+async function json(path) {
+  const response = await fetch(absolute(path), {cache: "no-cache"});
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${path}`);
+  return response.json();
+}
+function message(text) { status.textContent = text; }
+function pointDetails(title, lines) {
+  const holder = document.createElement("div");
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+  holder.append(heading);
+  for (const line of lines) {
+    const p = document.createElement("p");
+    p.textContent = line;
+    holder.append(p);
+  }
+  return holder;
+}
+function show(where, title, lines) {
+  popup?.remove();
+  popup = new maplibregl.Popup({maxWidth: "19rem"}).setLngLat(where)
+    .setDOMContent(pointDetails(title, lines)).addTo(map);
+}
+function fit() { map.fitBounds(current.bounds, {padding: 48, maxZoom: 12, duration: 0}); }
+
+async function start() {
+  const params = new URLSearchParams(location.search);
+  const latest = await json("current.json");
+  const selection = params.get("release");
+  if (selection && !safeRelease.test(selection)) throw new Error("Недопустимый выпуск");
+  current = selection && selection !== latest.release ?
+    await json(`river-tiles/${selection}/manifest.json`) : latest;
+  if (!safeRelease.test(current.release)) throw new Error("Некорректный манифест выпуска");
+  const extra = (params.get("compare") || "").split(",").filter(v => safeRelease.test(v)).slice(0, 5);
+  const recent = (latest.recent || []).filter(v => safeRelease.test(v));
+  for (const id of new Set([latest.release, current.release, ...recent, ...extra])) {
+    $("release").add(new Option(id, id, false, id === current.release));
+  }
+  $("release").onchange = () => {
+    params.set("release", $("release").value);
+    params.set("compare", [...$("release").options].map(option => option.value).join(","));
+    if ($("all").checked) params.set("all", "1"); else params.delete("all");
+    location.search = params.toString();
+  };
+  $("all").checked = params.get("all") === "1";
+  const extent = [[current.bounds[0], current.bounds[1]], [current.bounds[2], current.bounds[3]]];
+  map = new maplibregl.Map({
+    container: "map", attributionControl: false, bounds: extent, fitBoundsOptions: {padding: 48, maxZoom: 12},
+    minZoom: 5, maxZoom: 19, maxPitch: 0, dragRotate: false, hash: true,
+    style: {version: 8, sources: {}, layers: [
+      {id: "paper", type: "background", paint: {"background-color": "#ecf1e7"}}
+    ]}
+  });
+  map.addControl(new maplibregl.NavigationControl({showCompass: false}));
+  map.addControl(new maplibregl.ScaleControl({unit: "metric"}), "bottom-right");
+  map.on("error", event => {
+    if (event.error?.status === 404 && event.tile) return; // No river in a sparse tile.
+    message("Часть карты недоступна. Попробуйте обновить страницу.");
+    console.warn(event.error);
+  });
+  map.on("load", () => {
+    const ids = [];
+    // Late-tier features are physically absent in lower-zoom tiles.
+    const add = (mode, minimum) => map.addSource(mode, {
+      type: "vector",
+      tiles: [absolute(`river-tiles/${current.release}/{z}/{x}/{y}.mvt`)
+        .replaceAll("%7B", "{").replaceAll("%7D", "}")],
+      bounds: current.bounds, minzoom: minimum, maxzoom: current.maxzoom
+    });
+    add("normal", 5);
+    // MapLibre underzooms no vector tiles. "Все ранги" instead zooms into the first
+    // level where all of them exist, and holds the map there while selected.
+    const basinColor = ["match", ["%", ["to-number", ["get", "basin_id"], 0], colors.length],
+      ...colors.flatMap((c, i) => [i, c]), colors[0]];
+    const color = current.hasBasin ? ["case",
+      ["==", ["to-number", ["get", "basin_id"], 0], 0], "#587787", basinColor] : colors[0];
+    for (const [layer, minzoom] of Object.entries(current.layers).sort((a,b) => b[1]-a[1])) {
+      const id = "river-" + layer;
+      ids.push(id);
+      map.addLayer({id, type:"line", source:"normal", "source-layer":layer, minzoom,
+        paint: {"line-color": color,
+          "line-width": ["interpolate", ["linear"], rank, 0, .6, 1, .95, 4, 1.5, 7, 2.7, 11, 4.6, 18, 7],
+          "line-opacity": .88}, layout: {"line-cap": "round", "line-join": "round"}});
+      map.addLayer({id: id + "-name", type:"symbol", source:"normal", "source-layer":layer,
+        minzoom: Math.max(10, minzoom + 1), filter: ["has", "name"],
+        layout: {"symbol-placement":"line", "text-field":["get","name"], "text-size":12,
+          "text-font":["sans-serif"], "symbol-spacing":300},
+        paint: {"text-color":"#184655", "text-halo-color":"#ecf1e7", "text-halo-width":1.5}});
+    }
+    $("all").onchange = () => map.setMinZoom($("all").checked ? 11 : 5);
+    $("all").onchange();
+    $("reset").onclick = () => { $("all").checked = false; $("all").onchange(); popup?.remove(); fit(); };
+    map.on("mousemove", e => {
+      map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, {layers: ids}).length ? "pointer" : "";
+    });
+    map.on("click", e => {
+      const {x,y} = e.point;
+      const feature = map.queryRenderedFeatures([[x-5,y-5],[x+5,y+5]], {layers:ids})[0];
+      if (!feature) return;
+      const p = feature.properties;
+      const lines = [
+        `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${p.basin_id || "нет"}`,
+        `Слой: ${names[feature.sourceLayer] || feature.sourceLayer} · OSM ID: ${p.osm_id || "нет"}`
+      ];
+      if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);
+      if (p.upstream_unique_km != null) lines.push(`Сеть выше по течению: ${p.upstream_unique_km.toFixed(3)} км`);
+      if (p.length_m != null) lines.push(`Длина сегмента: ${p.length_m.toFixed(1)} м`);
+      if (p.braid_id && p.braid_id !== "0") lines.push(`Группа рукавов: ${p.braid_id}`);
+      if (p.rank_status) lines.push(`Диагностика: ${p.rank_status}`);
+      lines.push(`${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`);
+      show(e.lngLat, p.name || "Без названия", lines);
+    });
+    message(`Выпуск: ${current.release}${current.hasBasin ? "" : " · без бассейнов"}`);
+  });
+  try {
+    const reference = await json("control.json");
+    const points = reference.rivers.flatMap(river => river.checks.map((point, i, all) =>
+      ({...point, label: river.name + (all.length > 1 ? ` · ${i+1}` : "")})));
+    points.forEach((point,i) => $("checks").add(new Option(point.label, i)));
+    $("checks").onchange = () => {
+      if ($("checks").value === "") return;
+      const point = points[Number($("checks").value)];
+      map.jumpTo({center:point.coordinates, zoom:13});
+      const old = point.baseline || {};
+      show(point.coordinates, point.label, [
+        checks[point.kind] || point.kind, `Участок OSM: ${point.osm_way_id}`,
+        point.expected_start_rank !== undefined ? `Ожидаемый ранг у истока: ${point.expected_start_rank}. Старый: ${old.rank ?? "нет"}.` :
+          `Старый расчёт выше и ниже по течению: ${old.rank_before} → ${old.rank_after}.`
+      ]);
+    };
+  } catch (error) { console.warn(error); $("checks").disabled = true; }
+}
+start().catch(error => message(`Карта не открылась: ${error.message}`));

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Реки Южного Урала · River Range</title>
+  <link rel="stylesheet" href="assets/maplibre-gl.css">
+  <link rel="stylesheet" href="map.css">
+  <script defer src="assets/maplibre-gl.js"></script>
+  <script defer src="map.js"></script>
+</head>
+<body>
+  <header>
+    <div><h1>Реки Южного Урала</h1><p>River Range · проверка ранжирования</p></div>
+    <div class="tools">
+      <label>Выпуск <select id="release" aria-label="Выпуск"></select></label>
+      <label>Контрольная точка <select id="checks"><option value="">Выбрать…</option></select></label>
+      <label><input id="all" type="checkbox"> Все ранги</label>
+      <button id="reset" type="button">Вся область</button>
+    </div>
+  </header>
+  <main>
+    <div id="map" aria-label="Карта речной сети"></div>
+    <aside><p id="status" role="status">Загружаю выпуск…</p>
+      <p>Толщина линии: ранг. Нажмите на реку, чтобы увидеть её данные.</p>
+      <p class="attribution">Данные: <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a></p>
+    </aside>
+  </main>
+</body>
+</html>
