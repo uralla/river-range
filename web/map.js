@@ -159,6 +159,14 @@ function addBasinOverlay(data, mode, before) {
   map.addLayer({id:layer, type:"raster", source,
     paint:{"raster-opacity":mode === "macro" ? .19 : .38, "raster-fade-duration":0}}, before);
 }
+function releaseBasin(meta) {
+  if (meta.audit_kind !== "basin-scales") return null;
+  if (["belaya","kama","ural"].includes(meta.coverage_basin)) return meta.coverage_basin;
+  // Releases produced by the original basin-scales.md command were clipped
+  // to the Belaya catchment, before the manifest carried coverage_basin.
+  return meta.coverage_basin == null && !meta.hasBasin &&
+    /^belaya-scales-\d{8}-\d{6}$/.test(meta.release) ? "belaya" : null;
+}
 function fit() { map.fitBounds(current.bounds, {padding: 48, maxZoom: 12, duration: 0}); }
 
 async function start() {
@@ -361,11 +369,15 @@ async function start() {
         return;
       }
       const p = feature.properties;
+      const coverage = releaseBasin(current);
+      const group = p.macro_basin || coverage;
+      const basinName = group ? macro[group]?.[0] || "не определён" : "не определён";
       const lines = [
-        `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${p.macro_basin ? macro[p.macro_basin]?.[0] || "не определён" : "не определён"}`,
+        `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${basinName}`,
         `Слой: ${names[p.waterway] || p.waterway || "нет"} · OSM ID: ${p.osm_id || "нет"}`
       ];
       if (p.basin_id) lines.push(`Суббассейн: ${p.basin_id}`);
+      else if (coverage) lines.push("Суббассейн: не вычислялся в этом выпуске");
       if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);
       if (p.upstream_unique_km != null) lines.push(`Сеть выше по течению: ${p.upstream_unique_km.toFixed(3)} км`);
       if (p.length_m != null) lines.push(`Длина сегмента: ${p.length_m.toFixed(1)} м`);

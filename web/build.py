@@ -107,7 +107,11 @@ def build(args):
                 not (-180 <= xy[0] <= 180 and -90 <= xy[1] <= 90) or
                 not isinstance(f.get("properties"), dict)):
                 raise ValueError("Отчёт должен содержать только точки с корректными координатами")
+    coverage_basin = None
     if args.scale_audit:
+        coverage_basin = audit.get("group")
+        if coverage_basin not in ("belaya", "kama", "ural"):
+            raise ValueError("В отчёте не указана корневая группа независимого расчёта")
         audit = {"type": "FeatureCollection", "features": sample(audit["features"])}
     # Staging is a private sibling of the served directory, on the same filesystem.
     with tempfile.TemporaryDirectory(prefix=".map-build-", dir=args.root.parent) as temp:
@@ -179,6 +183,7 @@ def build(args):
         if audit is not None:
             if args.scale_audit:
                 meta["audit_kind"] = "basin-scales"
+                meta["coverage_basin"] = coverage_basin
             meta["audit_points"] = len(audit["features"])
             (tiles / "audit.geojson").write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         (tiles / "manifest.json").write_text(json.dumps(meta) + "\n")
