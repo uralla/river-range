@@ -10,13 +10,13 @@ import zipfile
 
 from osgeo import gdal, ogr, osr
 from places import load
-from publish_viewer import FILES, stage_viewer
+from publish_viewer import FILES, stage_viewer, publish_viewer
 
 MAXZOOM = 8
 MINZOOM = 5
 BOUNDS = (-180, 41, 180, 82)
 LAYERS = {"macro": 5, "sub": 6}
-PLACE_ZOOMS = (5, 6, 8, 10, 11, 12)
+PLACE_ZOOMS = (5, 6, 7, 8, 9, 10, 11, 12)
 
 
 def projection():
@@ -89,11 +89,16 @@ def add_places(db, places):
     return [zoom for zoom, count in counts.items() if count]
 
 
-def publish(root, macro, sub, cache):
+def publish(root, macro, sub, cache, previews=()):
     gdal.UseExceptions()
     ogr.UseExceptions()
     osr.UseExceptions()
     root = root.resolve(strict=True)
+    previews = tuple(dict.fromkeys(p.resolve(strict=True) for p in previews))
+    for preview in previews:
+        ready = json.loads((preview / "current.json").read_text())
+        if preview == root or not ready.get("basin_clip") or not (preview / "assets/maplibre-gl.js").is_file():
+            raise ValueError(f"Не готов предпросмотр бассейна: {preview}")
     with (root.parent / (root.name + ".build.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = json.loads((root / "current.json").read_text())
@@ -134,8 +139,17 @@ def publish(root, macro, sub, cache):
             manifest = stage / "qa-context.json"
             manifest.write_text(json.dumps({"release": release, "maxzoom": MAXZOOM, "placeZooms": zooms}) + "\n")
             tiles.rename(versioned)
+            # Local previews may already share the old manifest by symlink, so link the new data first.
+            for preview in previews:
+                (preview / release).symlink_to(versioned, target_is_directory=True)
             for name in (*FILES[:-1], manifest.name, FILES[-1]):
                 (stage / name).replace(root / name)
+    for preview in previews:
+        with tempfile.TemporaryDirectory(prefix=".qa-context-link-", dir=preview.parent) as tmp:
+            link = Path(tmp) / "qa-context.json"
+            link.symlink_to(root / link.name)
+            link.replace(preview / link.name)
+        publish_viewer(preview)
     print("Границы и населённые пункты опубликованы. Речные тайлы не менялись.", flush=True)
 
 
@@ -145,9 +159,10 @@ def main():
     parser.add_argument("--macro", type=Path, required=True)
     parser.add_argument("--sub", type=Path, nargs="+", required=True)
     parser.add_argument("--places-cache", type=Path, required=True)
+    parser.add_argument("--also-root", action="append", type=Path, default=[], help="Подключить те же слои в готовом предпросмотре бассейна")
     args = parser.parse_args()
     try:
-        publish(args.root, args.macro, args.sub, args.places_cache)
+        publish(args.root, args.macro, args.sub, args.places_cache, args.also_root)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         parser.exit(1, f"Слои карты не опубликованы: {error}\n")
 
