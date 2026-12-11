@@ -30,7 +30,8 @@ from backend.osm_snapshot import for_build
 
 VERSION = "5.24.1"
 INTEGRITY = "HyiYBwtsbk3L1n1EPLJHWqdoyMiF80n7tEYXFZyu2m1TjvaNx6KMLiFeDdmszt1/mq2zvsR1TJuX/NMu5BonXQ=="
-NUMERIC = ("river_index", "raw_index", "upstream_unique_km", "length_m", "mainstem", "baseline_rank")
+NUMERIC = ("river_index", "raw_index", "upstream_unique_km", "length_m", "mainstem", "baseline_rank",
+           "fork_baseline_rank", "fork_baseline_raw")
 TEXT_FIELDS = ("name", "waterway", "basin_id", "osm_id", "rank_status", "braid_id", "intermittent", "macro_basin", "progressive_status")
 ASSETS = {"maplibre-gl.js": "dist/maplibre-gl.js",
           "maplibre-gl.css": "dist/maplibre-gl.css", "LICENSE.txt": "LICENSE.txt"}
