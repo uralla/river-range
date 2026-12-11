@@ -414,6 +414,12 @@ async function start() {
   const requestedMode = ({0:"none",1:"macro",none:"none",macro:"macro",sub:"sub"})[legacyMode] || defaultMode;
   const extent = [[current.bounds[0], current.bounds[1]], [current.bounds[2], current.bounds[3]]];
   map = new maplibregl.Map({
+    transformRequest: (url, kind) => {
+      if (kind === "Tile" && /\/river-tiles\/[a-z0-9-]+\/5\/\d+\/\d+\.mvt$/.test(url)) {
+        return {url: url + "?v=z5-precision-2"};
+      }
+      return {url};
+    },
     container: "map", attributionControl: false, bounds: extent, fitBoundsOptions: {padding: 48, maxZoom: 12},
     minZoom: 5, maxZoom: 19, maxPitch: 0, dragRotate: false, hash: true,
     style: {version: 8, sources: {}, layers: [
