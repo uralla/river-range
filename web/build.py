@@ -57,6 +57,34 @@ def vendor(cache, target):
             (target / name).write_bytes(tar.extractfile(f"package/{member}").read())
 
 
+def rank_comparison_points(audit):
+    raw = audit["features"]
+    if not 1 <= len(raw) <= 10:
+        raise ValueError("Для карты сверки нужно от одной до десяти точек.")
+    def edge(p, side, osm):
+        value = p.get(side)
+        if value is None and side.startswith("coarse_"):
+            return None
+        if not isinstance(value, dict) or type(value.get("rank")) is not int:
+            raise ValueError(f"В отчёте неверный ранг: {side}.")
+        return {"name": str(value.get("name") or ""), "rank": value["rank"], "osm_way_id": osm}
+    result = []
+    for f in raw:
+        p = f["properties"]
+        status = p.get("basin_scale_check")
+        osm = str(p.get("osm_way_id") or "")
+        if not isinstance(status, str) or not re.fullmatch(r"[a-z_]+", status) or not osm.isdigit():
+            raise ValueError("В отчёте неверный статус или идентификатор OSM.")
+        a, b = edge(p, "upstream", osm), edge(p, "downstream", osm)
+        b["name"] = b["name"] or a["name"]
+        result.append({"type": "Feature", "geometry": f["geometry"], "properties": {
+            "incoming": [a], "outgoing": b, "basin_scale_check": status,
+            "coarse_upstream": edge(p, "coarse_upstream", osm),
+            "coarse_downstream": edge(p, "coarse_downstream", osm)}})
+    result.sort(key=lambda f: f["properties"]["basin_scale_check"] == "continuous_in_coarse")
+    return {"type": "FeatureCollection", "features": result}
+
+
 def build(args):
     osm_snapshot = for_build(args.gpkg, getattr(args, "osm_snapshot_timestamp", None))
     ogr.UseExceptions()
@@ -97,7 +125,8 @@ def build(args):
     if args.no_activate and not (args.root / "current.json").is_file():
         raise ValueError("Для отдельного кандидата сначала нужен действующий выпуск")
     audit = None
-    audit_path = args.scale_audit or args.audit
+    comparison_path = getattr(args, "rank_comparison", None)
+    audit_path = args.scale_audit or args.audit or comparison_path
     if audit_path:
         if audit_path.stat().st_size > 16 * 1024 * 1024:
             raise ValueError("Отчёт больше 16 МиБ")
@@ -115,6 +144,8 @@ def build(args):
                 not isinstance(f.get("properties"), dict)):
                 raise ValueError("Отчёт должен содержать только точки с корректными координатами")
     coverage_basin = None
+    if comparison_path:
+        audit = rank_comparison_points(audit)
     if args.scale_audit:
         coverage_basin = audit.get("group")
         if coverage_basin not in ("belaya", "kama", "ural"):
@@ -200,6 +231,8 @@ def build(args):
             if args.scale_audit:
                 meta["audit_kind"] = "basin-scales"
                 meta["coverage_basin"] = coverage_basin
+            if comparison_path:
+                meta["audit_kind"] = "rank-comparison"
             meta["audit_points"] = len(audit["features"])
             (tiles / "audit.geojson").write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         (tiles / "manifest.json").write_text(json.dumps(meta) + "\n")
@@ -241,6 +274,7 @@ def main():
     audit_args = parser.add_mutually_exclusive_group()
     audit_args.add_argument("--scale-audit", type=Path, help="Сверка масштабов: отобрать до десяти точек")
     audit_args.add_argument("--audit", type=Path, help="GeoJSON с точками исходных расхождений")
+    audit_args.add_argument("--rank-comparison", type=Path, help="Отчёт compare_rank_passes.py")
     parser.add_argument("--no-activate", action="store_true", help="Не менять активный выпуск")
     parser.add_argument("--maxzoom", type=int, choices=range(11, 15), default=13)
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),

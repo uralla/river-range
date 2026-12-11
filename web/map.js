@@ -308,7 +308,8 @@ function fit() { map.fitBounds(current.bounds, {padding: 48, maxZoom: 12, durati
 
 async function start() {
   const params = new URLSearchParams(location.search);
-  const showAudit = params.get("audit") === "1";
+  const initialHash = location.hash;
+  let showAudit = params.get("audit") === "1";
   const basinData = fetch(absolute("basin-overlay.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
     .then(r => r.ok ? r.json() : null).catch(() => null);
   const placeData = fetch(absolute("places.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
@@ -323,6 +324,7 @@ async function start() {
   if (!safeRelease.test(release)) throw new Error("Некорректный манифест выпуска");
   current = release === latest.release ? latest : await json(`river-tiles/${release}/manifest.json`);
   if (current.release !== release) throw new Error("Некорректный манифест выпуска");
+  showAudit ||= current.audit_kind === "rank-comparison";
   const version = $("osm-version");
   if (version) {
     const date = current.osm_snapshot?.date;
@@ -368,7 +370,8 @@ async function start() {
     const extra = (params.get("compare") || "").split(",").filter(id => safeRelease.test(id)).slice(0, 5);
     const recent = (latest.recent || []).filter(id => safeRelease.test(id));
     for (const id of new Set([latest.release, current.release, ...recent, ...extra])) {
-      control.add(new Option(id, id, false, id === current.release));
+      const caption = current.audit_kind === "rank-comparison" ? ({fine:"Суббассейны L08",coarse:"Крупные бассейны"})[id] : null;
+      control.add(new Option(caption || id, id, false, id === current.release));
     }
     $("release-control").hidden = false;
     control.onchange = () => {
@@ -481,7 +484,8 @@ async function start() {
     $("reset").onclick = () => { $("all").checked = false; $("all").onchange(); popup?.remove(); fit(); };
     let auditPoints = [];
     const auditLayer = "audit-points";
-    const scaleAudit = current.audit_kind === "basin-scales";
+    const scaleAudit = ["basin-scales", "rank-comparison"].includes(current.audit_kind);
+    const rankComparison = current.audit_kind === "rank-comparison";
     if (showAudit && current.audit_points > 0) {
       try {
         const data = await json(`river-tiles/${current.release}/audit.geojson`);
@@ -515,6 +519,11 @@ async function start() {
             map.jumpTo({center:item.geometry.coordinates, zoom:13});
             showScale(item, index);
           };
+          if (rankComparison && !initialHash && auditPoints.length) {
+            select.value = "0";
+            // Toggle handler is installed below before opening the first point.
+            setTimeout(() => select.onchange(), 0);
+          }
         }
         $("audit").onchange = () => {
           map.setLayoutProperty(auditLayer, "visibility", $("audit").checked ? "visible" : "none");
@@ -580,7 +589,7 @@ async function start() {
       message(`${selection || !selectedSource.release ? "Предпросмотр: " + current.release : selectedSource.label}${scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${showAudit && current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
     }
   });
-  if (!showAudit) return;
+  if (!showAudit || current.audit_kind === "rank-comparison") return;
   try {
     const reference = await json("control.json");
     const points = reference.rivers.flatMap(river => river.checks.map((point, i, all) =>
