@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """LAN preview only: immutable, indexed Belaya releases and a bounded tile cache."""
 import argparse
+from collections import deque
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -9,8 +10,9 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import time
 import tempfile
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Event, Lock, Thread
 from urllib.parse import urlsplit
 
 TILE = re.compile(r"/river-tiles/([a-z0-9][a-z0-9-]{0,63})/(\d{1,2})/(\d{1,4})/(\d{1,4})\.mvt")
@@ -138,7 +140,28 @@ class Handler(SimpleHTTPRequestHandler):
     def do_HEAD(self):
         self.respond(True)
 
+    def send_response(self, code, message=None):
+        self.tile_code = code
+        super().send_response(code, message)
+
+    def send_header(self, keyword, value):
+        if keyword == "X-River-Tile":
+            self.tile_result = value
+        super().send_header(keyword, value)
+
     def respond(self, head):
+        path = urlsplit(self.path).path
+        if not TILE.fullmatch(path):
+            return self.respond_inner(head)
+        token = self.server.begin_request(path, head)
+        self.tile_code = None
+        self.tile_result = None
+        try:
+            return self.respond_inner(head)
+        finally:
+            self.server.end_request(token, self.tile_code, self.tile_result)
+
+    def respond_inner(self, head):
         match = TILE.fullmatch(urlsplit(self.path).path)
         if not match:
             return super().do_HEAD() if head else super().do_GET()
@@ -179,7 +202,63 @@ class Handler(SimpleHTTPRequestHandler):
 
 class PreviewServer(ThreadingHTTPServer):
     request_queue_size = 32
-    slots = BoundedSemaphore(24)
+    def __init__(self, *args, **kwargs):
+        self.slots = BoundedSemaphore(24)
+        self.telemetry_lock = Lock()
+        self.requests = {}
+        self.recent = deque(maxlen=12)
+        self.sequence = 0
+        super().__init__(*args, **kwargs)
+
+    def begin_request(self, path, head):
+        with self.telemetry_lock:
+            self.sequence += 1
+            self.requests[self.sequence] = (path, head, time.monotonic())
+            return self.sequence
+
+    def end_request(self, token, code, outcome):
+        with self.telemetry_lock:
+            path, head, start = self.requests.pop(token)
+            self.recent.appendleft({"tile": path, "method": "HEAD" if head else "GET",
+                                    "seconds": round(time.monotonic()-start, 3),
+                                    "code": code, "result": outcome})
+
+    def snapshot(self):
+        with self.telemetry_lock:
+            active = [{"tile": path, "method": "HEAD" if head else "GET",
+                       "seconds": round(time.monotonic()-start, 3)}
+                      for path, head, start in self.requests.values()]
+            recent = list(self.recent)
+        return {"timestamp": time.time(), "port": self.server_port, **self.tiles.status(),
+                "requests": active, "recent": recent}
+
+    def serve_forever(self, poll_interval=.5):
+        stop = Event()
+
+        def report():
+            path = self.tiles.store / "monitor.json"
+            while not stop.is_set():
+                try:
+                    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+                        temp = Path(f.name)
+                        try:
+                            json.dump(self.snapshot(), f)
+                            f.close()
+                            temp.replace(path)
+                        finally:
+                            temp.unlink(missing_ok=True)
+                except OSError as err:
+                    print(f"Монитор тайлов: {err}", flush=True)
+                stop.wait(1)
+
+        reporter = Thread(target=report, daemon=True)
+        reporter.start()
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            stop.set()
+            reporter.join(timeout=2)
+
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
