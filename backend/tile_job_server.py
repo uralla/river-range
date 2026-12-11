@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A local persistent heavy-job queue, separate from the bounded map workers."""
+from argparse import Namespace
 from contextlib import contextmanager, closing
 from datetime import datetime
 import fcntl
@@ -226,3 +227,74 @@ def run(queue, launch, deferred, preview, snapshot, atomic, *, endpoint=("192.16
         if http:
             http.shutdown()
             http.server_close()
+
+
+def prepared_previews(manager):
+    """Offer ready local layouts only; never rebuild or pick one silently."""
+    work = manager.root / "work"
+    ready = []
+    for path in work.glob("belaya-lazy.*"):
+        try:
+            path = resolve_preview(manager, path)
+            meta = path/"http/current.json"
+            release = json.loads(meta.read_text())["release"]
+            if not isinstance(release, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", release):
+                continue
+            if (path/"index"/(release + ".gpkg")).is_file() and (
+                    path/"http/river-tiles"/release/"manifest.json").is_file():
+                ready.append((meta.stat().st_mtime, path))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return [path for _, path in sorted(ready, reverse=True)][:10]
+
+
+def menu(manager):
+    def call(action, **options):
+        dispatch(manager, Namespace(server_action=action, **options))
+
+    def start_with_map():
+        ready = prepared_previews(manager)
+        if not ready:
+            print("Нет готового предпросмотра. Однократно подготовьте его: "
+                  "RR_PREVIEW_PREPARE_ONLY=1 bash deploy/preview-belaya-lazy.sh")
+            return
+        print("Готовые предпросмотры:")
+        for i, path in enumerate(ready, 1):
+            print(f"{i}. {path.name}")
+        print("0. Назад")
+        choice = input("Предпросмотр [1]: ").strip() or "1"
+        if choice == "0":
+            return
+        if choice not in {str(n) for n in range(1, len(ready)+1)}:
+            raise ValueError("Выберите номер предпросмотра из списка.")
+        call("start", preview=ready[int(choice)-1])
+
+    actions = {
+        "1": lambda: call("status"),
+        "2": start_with_map,
+        "3": lambda: call("start", preview=None),
+        "4": lambda: call("stop"),
+        "5": lambda: call("submit", job="rivers", force=False),
+        "6": lambda: call("submit", job="relief", force=False),
+        "7": lambda: manager.logs("rivers"),
+        "8": lambda: manager.logs("relief"),
+    }
+    while True:
+        print("\nСервер обработки и тайлов\n"
+              "1. Статус, очередь и тайлы\n"
+              "2. Запустить с картой\n3. Запустить только очередь\n"
+              "4. Остановить сервер (текущий расчёт продолжится)\n"
+              "5. Поставить реки в очередь\n6. Поставить рельеф в очередь\n"
+              "7. Журнал рек\n8. Журнал рельефа\n0. Назад")
+        try:
+            action = input("Выбор: ").strip()
+            if action == "0":
+                return
+            if action in actions:
+                actions[action]()
+            else:
+                print("Выберите пункт меню.")
+        except (EOFError, KeyboardInterrupt):
+            return
+        except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as err:
+            print(f"Не выполнено: {err}", file=sys.stderr)
