@@ -28,7 +28,9 @@ for path in qa-context.json "$ctx" relief-tiles.json relief-tiles; do
   ln -s "$base/$path" "$root/$path"
 done
 bind="${RR_PREVIEW_BIND:-192.168.1.81}"
+port="${RR_PREVIEW_PORT:-18772}"
+[[ "$port" == 18772 || "$port" == 18773 ]] || { echo 'Порт опыта: 18772 или 18773' >&2; exit 1; }
 printf 'Было: http://%s:18771/?release=volga-gradual&basins=sub#11.5/53.061/49.713\n' "$bind"
-printf 'Стало: http://%s:18772/?release=chapaevka-fork&basins=sub#11.5/53.061/49.713\n' "$bind"
+printf 'Стало: http://%s:%s/?release=chapaevka-fork&basins=sub#11.5/53.061/49.713\n' "$bind" "$port"
 echo "Сравнение: $run/data/comparison.json"
-exec /usr/bin/python3 -u web/lazy_tiles.py --root "$root" --store "$run/index" --bind "$bind" --port 18772
+exec /usr/bin/python3 -u web/lazy_tiles.py --root "$root" --store "$run/index" --bind "$bind" --port "$port"
