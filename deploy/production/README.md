@@ -29,19 +29,39 @@ URI для карты: /river-range/. Новый DNS и TLS-сертификат
   При нестандартной настройке ротации добавьте этот лог в уже принятую
   конфигурацию logrotate для журналов Nginx.
 
-## 1. exje-bkp: подготовить ключ
+## 1. exje-bkp: проверить действующий ключ Garmin
 
-Запускайте от uralla. Приватный ключ не передавайте на exje или в чат.
+Сверьте [схему туннелей и восстановления в Resticulator](https://github.com/uralla/Resticulator/blob/main/docs/exje-bkp.md#restic-и-ssh-туннели).
+Новый ключ не создаём: используем уже работающий **неадминистративный**
+ключ Garmin. Новый аккаунт на exje остаётся отдельным: та же публичная
+часть разрешена там только для River Range. Garmin и Restic не меняются.
+
+Команды от пользователя uralla:
 
 ```bash
 cd /mnt/nod/river-range/git &&
 git pull --ff-only origin main &&
-curl --noproxy '*' -fsS --max-time 5 http://192.168.1.81:18769/current.json &&
-install -d -m 700 ~/.ssh &&
-{ test -s ~/.ssh/id_ed25519_river_range.pub ||
-  ssh-keygen -q -t ed25519 -N '' -C river-range-exje-bkp -f ~/.ssh/id_ed25519_river_range; } &&
-cat ~/.ssh/id_ed25519_river_range.pub
+curl --noproxy '*' -fsS --max-time 5 http://192.168.1.81:18769/current.json
+systemctl --user cat garmin-tunnel.service || systemctl cat garmin-tunnel.service
 ```
+
+В действующем `ExecStart` или его drop-in найдите путь после `-i` или
+`IdentityFile=`. Это может отличаться от ранних записей. Если в юните
+явно задан `UserKnownHostsFile`, используйте этот доверенный файл;
+иначе используйте `/home/uralla/.ssh/known_hosts`. Не заменяйте ключ
+сервера и не пересылайте приватный ключ. Установите юнит, но пока не
+запускайте его:
+
+```bash
+printf 'Абсолютный путь действующего ключа Garmin: '
+IFS= read -r rr_key
+printf 'Путь известного known_hosts (Enter — стандартный): '
+IFS= read -r rr_hosts
+bash deploy/production/install-bkp-tunnel.sh "$rr_key" "${rr_hosts:-/home/uralla/.ssh/known_hosts}" &&
+ssh-keygen -y -P '' -f "$rr_key"
+```
+
+Последняя команда выводит **только публичный ключ** для шага 2.
 
 ## 2. exje: разрешить только этот туннель
 
@@ -59,7 +79,7 @@ rr=$(mktemp -d)
 git clone --depth 1 https://github.com/uralla/river-range.git "$rr"
 ```
 
-В следующем блоке вставьте один публичный ключ из шага 1, когда появится
+В следующем блоке вставьте один публичный ключ действующего Garmin из шага 1, когда появится
 запрос ввода. Если пользователь или конфиг уже существуют, остановитесь:
 этот блок не предназначен для перезаписи учётной записи.
 
@@ -104,35 +124,18 @@ git clone --depth 1 https://github.com/uralla/river-range.git "$rr"
 сервере действует AllowUsers/AllowGroups или нестандартный путь к
 authorized_keys, сначала согласуйте изменение локальных ограничений.
 
-## 3. exje-bkp: проверить ключ сервера, включить туннель
+## 3. exje-bkp: включить подготовленный туннель
 
-Получите кандидат ключа exje и сравните его отпечаток с тем, что показала
-команда в существующей доверенной сессии на exje. Если отпечаток отличается
-или вывод пуст, не устанавливайте его. Не заменяйте существующий файл
-known_hosts_river_range без выяснения причины.
+После успешной проверки и reload SSH на exje:
 
 ```bash
-rr_hostkey=$(mktemp) &&
-ssh-keyscan -T 5 -t ed25519 exje.ru > "$rr_hostkey" &&
-ssh-keygen -lf "$rr_hostkey"
-```
-
-После совпадения:
-
-```bash
-test -s "$rr_hostkey" &&
-test ! -e ~/.ssh/known_hosts_river_range &&
-install -m 600 "$rr_hostkey" ~/.ssh/known_hosts_river_range &&
-rm -- "$rr_hostkey" &&
-install -D -m 644 /mnt/nod/river-range/git/deploy/production/river-range-tunnel.service \
-  ~/.config/systemd/user/river-range-tunnel.service &&
-systemctl --user daemon-reload &&
 systemctl --user enable --now river-range-tunnel.service
+systemctl --user status river-range-tunnel.service --no-pager
 ```
 
-Если linger для uralla выключен и сервис должен переживать выход из сеанса,
-включите его явно: sudo loginctl enable-linger uralla. Статус:
-systemctl --user status river-range-tunnel.service.
+Если пользовательские службы должны работать после выхода из сеанса, а
+linger для uralla выключен, включите его явно: `sudo loginctl enable-linger uralla`.
+На exje сверяйте ответ только через `127.0.0.1:18084`, как в шаге 4.
 
 ## 4. exje: проверить origin и включить Nginx
 
