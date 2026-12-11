@@ -101,7 +101,18 @@ def queue_rows(work):
         return ["  Очередь временно недоступна"]
 
 
-def view(work, unit):
+def process_marker(state, result="", known=False):
+    if state == "failed" or (result and result != "success" and state not in {"active", "activating"}):
+        return "*"
+    if state in {"active", "activating", "reloading", "deactivating"}:
+        return ">"
+    if state == "inactive" and known:
+        return "*"
+    return "·"
+
+
+def view(work, unit, seen=None):
+    seen = set() if seen is None else seen
     output = [f"River Range • {datetime.now().astimezone():%H:%M:%S}    Ctrl+C — выход", "",
               "СЛУЖБЫ / РАСЧЁТЫ"]
     scope = [] if unit in SYSTEM_UNITS else ["--user"]
@@ -109,6 +120,7 @@ def view(work, unit):
                  ("ActiveState","SubState","Result","MainPID","CPUUsageNSec","MemoryCurrent")]]
     out, err = command(*unit_args)
     fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    proc_row = len(output)
     output.append(f"  {unit}: {fields.get('ActiveState','?')}/{fields.get('SubState','?')}"
                   f"  PID {fields.get('MainPID','—')}  память {human(fields.get('MemoryCurrent'))}"
                   f"  CPU {cpu(fields.get('CPUUsageNSec'))}  результат {fields.get('Result','—')}")
@@ -116,6 +128,14 @@ def view(work, unit):
         output.append("  " + err)
     journal, journal_err = command("journalctl", *scope, "-u", unit, "-n", "100", "--no-pager", "-o", "cat")
     lines = journal.splitlines()
+    if lines or fields.get("ActiveState") in {"active", "activating", "failed"}:
+        seen.add(unit)
+    marker = process_marker(fields.get("ActiveState"), fields.get("Result"), unit in seen)
+    # A transient --collect unit can disappear from systemd after termination.
+    if marker == "·" and any(re.search(r"Failed with result|Deactivated successfully|Stopped ", line)
+                             for line in lines[-8:]):
+        marker = "*"
+    output[proc_row] = "  " + marker + " " + output[proc_row].lstrip()
     phases = [line for line in lines if re.match(r"\[\d+/\d+\]", line)]
     if phases:
         output.append("  Последний этап: " + phases[-1])
@@ -127,11 +147,15 @@ def view(work, unit):
     if causes:
         output.append("  Последняя ошибка в журнале: " + causes[-1])
     other_units = [name for name in UNITS if name != unit]
-    states, _ = command("systemctl", "--user", "show", "--property=Id", "--property=ActiveState", *other_units)
+    states, _ = command("systemctl", "--user", "show", "--property=Id", "--property=ActiveState", "--property=Result", *other_units)
     for section in states.split("\n\n"):
         block = dict(line.split("=",1) for line in section.splitlines() if "=" in line)
         if "Id" in block:
-            output.append(f"  {block['Id']}: {block.get('ActiveState', '—')}")
+            name, state = block["Id"], block.get("ActiveState", "—")
+            if state in {"active", "activating", "failed"}:
+                seen.add(name)
+            marker = process_marker(state, block.get("Result"), name in seen)
+            output.append(f"  {marker} {name}: {state}")
     output += queue_rows(work)
     output += ["", "КАРТА / ТАЙЛЫ"]
     for folder, info, live in records(work):
@@ -185,6 +209,27 @@ def style_row(line, enabled):
     return TOKENS.sub(lambda m: paint(m[0], WORDS[m[0]]), line)
 
 
+SPINNER = "|/-\\"
+PROCESS_ROW = re.compile(r"^(  )([>*·])( river-range-[a-z-]+\.service:.*)$")
+
+
+def frame_row(row, color, tick=None):
+    match = PROCESS_ROW.match(row)
+    if not match:
+        return style_row(row, color)
+    indent, marker, label = match.groups()
+    if marker == ">":
+        marker = SPINNER[tick % len(SPINNER)] if tick is not None else "|"
+        kind = "ok"
+    else:
+        kind = "error" if marker == "*" else "neutral"
+    if color:
+        if marker == "*":
+            return f"{indent}\033[{PALETTE[kind]}m{marker}{label}{RESET}"
+        marker = f"\033[{PALETTE[kind]}m{marker}{RESET}"
+    return indent + marker + style_row(label, color)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit", default=UNITS[0], choices=UNITS+SYSTEM_UNITS, help="Служба для подробного журнала")
@@ -196,18 +241,24 @@ def main():
     color_on = args.color == "always" or (
         args.color == "auto" and tty and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb")
     if args.once or not tty:
-        print("\n".join(style_row(row, color_on) for row in view(args.work,args.unit)))
+        print("\n".join(frame_row(row, color_on) for row in view(args.work,args.unit)))
         return
     print("\033[?1049h\033[?25l", end="", flush=True)
+    seen, rows, next_poll = set(), [], 0
     try:
         while True:
+            if time.monotonic() >= next_poll:
+                rows = view(args.work, args.unit, seen)
+                next_poll = time.monotonic() + 2
             width, height = shutil.get_terminal_size((115, 36))
-            rows = view(args.work,args.unit)
-            if len(rows) >= height:
-                n = max(3, height // 4)
-                rows = rows[:height-n-2] + ["…"] + rows[-n:]
-            print("\033[H\033[2J" + "\n".join(style_row(row[:width-1], color_on) for row in rows), end="", flush=True)
-            time.sleep(2)
+            shown = rows
+            if len(shown) >= height:
+                n = max(1, height // 4)
+                shown = shown[:max(0, height-n-2)] + ["…"] + shown[-n:]
+            tick = int(time.monotonic() * 8)
+            print("\033[H" + "\n".join(frame_row(row[:width-1], color_on, tick) + "\033[K"
+                                         for row in shown) + "\033[J", end="", flush=True)
+            time.sleep(.125 if any(PROCESS_ROW.match(row) and row[2] == ">" for row in shown) else .25)
     except KeyboardInterrupt:
         pass
     finally:
