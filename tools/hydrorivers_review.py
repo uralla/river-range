@@ -185,9 +185,12 @@ def run(hydro, catalog, ranked=None):
     hg = reference_graph(h)
     if ranked:
         odb, o = open_layer(ranked,"osm_segments")
-        of = ("osm_id","name","waterway","node_from","node_to","basin_id","rank_status",
+        of = ("osm_id","name","waterway","node_from","node_to","rank_status",
               "river_index","upstream_unique_km")
         require(o,of)
+        # A dissolved whole-catchment run has no subbasin membership column.
+        if any(f.GetName() == "basin_id" for f in o.schema):
+            of += ("basin_id",)
         og = osm_graph(ranked)
     features = []
     for row in rows:
