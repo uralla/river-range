@@ -196,7 +196,7 @@ const contextColors = ["#92b9ad","#cdbf8e","#b1a7ce","#9cb8d3","#caa3a1","#b5c78
 function validContext(data) {
   return /^ctx-[a-z0-9]{8}$/.test(data?.release ?? "") && data.maxzoom === 8 &&
     Array.isArray(data.placeZooms) && data.placeZooms.length > 0 &&
-    data.placeZooms.every(z => [5,6,8,10,11,12].includes(z)) &&
+    data.placeZooms.every(z => [5,6,7,8,9,10,11,12].includes(z)) &&
     new Set(data.placeZooms).size === data.placeZooms.length;
 }
 function addContextBasin(mode, before) {
@@ -237,6 +237,7 @@ function addBasinOverlay(data, mode, before) {
     paint:{"raster-opacity":mode === "macro" ? .19 : .38, "raster-fade-duration":0}}, before);
 }
 const reliefLayer = "map-relief";
+const reliefAccent = "map-relief-accent";
 const reliefStart = 8;
 function validRelief(data) {
   return typeof data?.image === "string" && /^inzer-relief-[a-f0-9]{16}\.png$/.test(data.image) &&
@@ -267,7 +268,7 @@ async function addRelief(before) {
   if (!(national || validRelief(relief))) return;
 
   const start = national ? Math.max(reliefStart, relief.minzoom) : reliefStart;
-  const full = Math.max(start + .5, 10.5);
+  const full = start + 1.3;
   const credit = $("relief-credit");
   let image;
   let ready = false;
@@ -290,9 +291,12 @@ async function addRelief(before) {
       }
       const below = map.getStyle().layers.find(layer =>
         layer.id === before || Object.values(basinModeLayers).flat().includes(layer.id))?.id;
-      map.addLayer({id:reliefLayer, type:"raster", source:reliefLayer, minzoom:start,
-        paint:{"raster-opacity":["interpolate",["linear"],["zoom"],start,0,full,1],
-          "raster-fade-duration":0}}, below ?? before);
+      // Reuse the same decoded tiles: a second pass strengthens the alpha without regenerating the DEM.
+      for (const [id, strength] of [[reliefLayer,1],[reliefAccent,.62]]) {
+        map.addLayer({id, type:"raster", source:reliefLayer, minzoom:start,
+          paint:{"raster-opacity":["interpolate",["linear"],["zoom"],start,0,full,strength],
+            "raster-fade-duration":0}}, below ?? before);
+      }
       const link = credit.querySelector("a");
       link.textContent = typeof relief.credit === "string" ? relief.credit.slice(0, 100) : "Источник DEM";
       link.href = absolute(national ? `relief-tiles/${relief.release}/credit.txt` : "relief-credit.txt");
@@ -300,6 +304,7 @@ async function addRelief(before) {
       map.on("zoom", syncCredit);
       syncCredit();
     } catch (error) {
+      if (map.getLayer(reliefAccent)) map.removeLayer(reliefAccent);
       if (map.getLayer(reliefLayer)) map.removeLayer(reliefLayer);
       if (map.getSource(reliefLayer)) map.removeSource(reliefLayer);
       if (image) URL.revokeObjectURL(image);
