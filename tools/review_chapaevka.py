@@ -54,11 +54,15 @@ def inspect(path):
         if shape is None or shape.IsEmpty():
             continue
         low, high, south, north = shape.GetEnvelope()
+        first = shape
+        while first.GetGeometryCount():
+            first = first.GetGeometryRef(0)
+        start = first.GetPoint(0)[:2] if first.GetPointCount() else None
         name = (f["name"] or "").strip()
         row = dict(name=name or "Без названия", normalized=name.casefold(), osm=f["osm_id"],
                    fid=f.GetFID(), rank=int(f["river_index"]), raw=f["raw_index"], braid=f["braid_id"],
                    km=f["upstream_unique_km"], source=f["node_from"], target=f["node_to"],
-                   status=f["rank_status"], lon=(low+high)*.5, lat=(south+north)*.5)
+                   status=f["rank_status"], start=start, lon=(low+high)*.5, lat=(south+north)*.5)
         rows.append(row)
         if row["target"] is not None:
             incoming[row["target"]].append(row)
@@ -207,14 +211,63 @@ def trace_report(path, rows):
         print("Компонента отмечена как циклическая, замкнутый путь не восстановлен.")
     print("Это свидетельство топологии расчёта, а не доказательство ошибочного направления или вклада стока.")
 
+def entry_candidates(rows, incoming, depth=30):
+    """Trace backwards locally until a real junction is seen, not a remote cycle."""
+    targets = [row for row in rows if row["normalized"] == "чапаевка" and (row["raw"] or 0) >= 14]
+    high = max((row["raw"] for row in targets), default=14)
+    queue = deque((row, 0) for row in targets if row["raw"] == high)
+    seen = {row["fid"] for row, _ in queue}
+    found = {}
+    while queue:
+        row, hops = queue.popleft()
+        if row["source"] is None:
+            continue
+        parents = [up for up in incoming.get(row["source"], []) if up["fid"] != row["fid"]]
+        high_parents = [up for up in parents if (up["raw"] or 0) >= high]
+        lower = [up for up in parents if up["raw"] is not None and up["raw"] <= high-3]
+        named_main = [up for up in high_parents if up["normalized"] == "волга"]
+        if (row["normalized"] != "волга" and named_main) or (high_parents and lower):
+            key = row["source"]
+            priority = (not bool(named_main), not bool(lower), hops, row["fid"])
+            if key not in found or priority < found[key][0]:
+                found[key] = (priority, row, parents)
+        if hops >= depth:
+            continue
+        for up in high_parents:
+            if up["normalized"] == "волга" or up["fid"] in seen:
+                continue
+            seen.add(up["fid"])
+            queue.append((up, hops+1))
+    return len(targets), len(seen), sorted(found.values(), key=lambda item: item[0])
+
+
+def entry_report(rows, incoming):
+    targets, walked, found = entry_candidates(rows, incoming)
+    print(f"Высоких исходных участков Чапаевки в окне: {targets}; пройдено назад по высоким дугам: {walked}.")
+    if not found:
+        print("Локальная точка входа высокого ранга не обнаружена в этом окне. Это не опровергает связь за его границей.")
+        return
+    for priority, row, parents in found[:6]:
+        lon, lat = row["start"] or (row["lon"], row["lat"])
+        print(f"Узел графа {row['source']} · {priority[2]} переходов от Чапаевки · "
+              f"https://www.openstreetmap.org/#map=16/{lat:.6f}/{lon:.6f}")
+        print(f"  Выход: {label(row)}")
+        for up in sorted(parents, key=lambda a: (a["raw"] or 0, a["name"]), reverse=True)[:5]:
+            print(f"  Вход:  {label(up)}")
+    print("Переходы по узлам опираются на направление исходных линий; их не следует считать измерениями стока.")
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ranked", type=Path)
-    parser.add_argument("--trace", action="store_true", help="Найти направленный цикл выше участка Чапаевки")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--trace", action="store_true", help="Найти направленный цикл выше участка Чапаевки")
+    mode.add_argument("--entry", action="store_true", help="Найти местные стыки, передающие высокий исходный ранг")
     try:
         args = parser.parse_args()
         rows, incoming = inspect(args.ranked)
-        if args.trace:
+        if args.entry:
+            entry_report(rows, incoming)
+        elif args.trace:
             trace_report(args.ranked, rows)
         else:
             report(rows, incoming)
