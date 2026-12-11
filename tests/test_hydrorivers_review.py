@@ -37,8 +37,8 @@ class AuditTest(unittest.TestCase):
             layer_file(h,"ref",{"HYRIV_ID":i,"NEXT_DOWN":i,"UPLAND_SKM":r,"ORD_STRA":i},[
                 ([a,j],{"HYRIV_ID":10,"NEXT_DOWN":11,"UPLAND_SKM":500,"ORD_STRA":4}),
                 ([j,b],{"HYRIV_ID":11,"NEXT_DOWN":0,"UPLAND_SKM":600,"ORD_STRA":4})])
-            shared={"name":"Test","waterway":"river","basin_id":"1","rank_status":"normal","river_index":4,"upstream_unique_km":14}
-            layer_file(o,"osm_segments",{"node_from":i,"node_to":i,"osm_id":s,"name":s,"waterway":s,"basin_id":s,
+            shared={"name":"Test","waterway":"river","rank_status":"normal","river_index":4,"upstream_unique_km":14}
+            layer_file(o,"osm_segments",{"node_from":i,"node_to":i,"osm_id":s,"name":s,"waterway":s,
                 "rank_status":s,"river_index":i,"upstream_unique_km":r},[
                 ([j,a],dict(shared,osm_id="1",node_from=2,node_to=1)),
                 ([b,j],dict(shared,osm_id="2",node_from=3,node_to=2))])
