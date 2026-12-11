@@ -648,6 +648,7 @@ async function start() {
       }
       if (p.upstream_unique_km != null) lines.push(`Сеть выше по течению: ${p.upstream_unique_km.toFixed(3)} км`);
       if (p.length_m != null) lines.push(`Длина сегмента: ${p.length_m.toFixed(1)} м`);
+      if (p.fork_baseline_rank != null) lines.push(`До опыта: ${p.fork_baseline_rank} (исходный ${p.fork_baseline_raw})`);
       if (p.braid_id && p.braid_id !== "0") lines.push(`Группа рукавов: ${p.braid_id}`);
       if (p.rank_status) lines.push(`Диагностика: ${p.rank_status}`);
       lines.push(`${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`);
