@@ -74,9 +74,8 @@ def read(path):
 
 
 def records(work):
-    folders = [p for family in ("volga", "belaya") for p in work.glob(f"{family}-lazy.*") if p.is_dir()]
-    for family in ("volga", "belaya"):
-        latest = [p for p in folders if p.name.startswith(family + "-")]
+    for family in ("volga-fork", "volga-lazy", "belaya-lazy", "chapaevka-fork"):
+        latest = [p for p in work.glob(f"{family}.*") if p.is_dir()]
         latest.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         for i, folder in enumerate(latest):
             info = read(folder/"index/monitor.json")
@@ -161,10 +160,10 @@ def view(work, unit, seen=None):
     phases = [line for line in lines if re.match(r"\[\d+/\d+\]", line)]
     if phases:
         output.append("  Последний этап: " + phases[-1])
-    run_lines = [line for line in lines if line.startswith("Прогон Волги:")]
+    run_lines = [line for line in lines if line.startswith(("Прогон Волги:", "Опытный каталог всего бассейна:", "Опытный каталог:"))]
     if run_lines:
         output.append("  " + run_lines[-1])
-    causes = [line for line in lines if re.search(r"остановлен[ао]|^[A-Za-z]+Error:|^ERROR", line)
+    causes = [line for line in lines if re.search(r"остановлен[ао]|Выпуск не опубликован:|^[A-Za-z]+Error:|^ERROR", line)
               and not line.startswith("subprocess.CalledProcessError:")]
     if causes:
         output.append("  Последняя ошибка в журнале: " + causes[-1])
