@@ -208,19 +208,28 @@ function validContext(data) {
     data.placeZooms.every(z => [5,6,7,8,9,10,11,12].includes(z)) &&
     new Set(data.placeZooms).size === data.placeZooms.length;
 }
+function mutedBasinColor(hex) {
+  // Retain distinct hue slots in existing tiles, but let relief and rivers
+  // dominate. Mix the display color toward the warm gray of the basemap.
+  const neutral = [185, 181, 170];
+  return "#" + neutral.map((gray, i) => {
+    const channel = parseInt(hex.slice(1 + 2*i, 3 + 2*i), 16);
+    return Math.round(gray + .55 * (channel - gray)).toString(16).padStart(2, "0");
+  }).join("");
+}
 function addContextBasin(mode, before, context) {
   const palette = context.subbasinPalette;
   const contrast = mode === "sub" && Array.isArray(palette) && palette.length > 1 && palette.length <= 16 &&
     palette.every(c => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)) &&
     Number.isFinite(context.subbasinOpacity) && context.subbasinOpacity > 0 && context.subbasinOpacity <= 1;
-  const colors = contrast ? palette : contextColors;
+  const colors = contrast ? palette.map(mutedBasinColor) : contextColors;
   const [id] = basinModeLayers[mode];
   if (map.getLayer(id)) return;
   map.addLayer({id, type:"fill", source:contextSource, "source-layer":mode,
     minzoom:mode === "macro" ? 5 : 6,
     paint:{"fill-color":["match",["get","tone"], ...colors.flatMap((c,i) => [i,c]), "#92b9ad"],
       "fill-outline-color":mode === "macro" ? "#527e70" : "#6f7d8b",
-      "fill-opacity":mode === "macro" ? .40 : (contrast ? context.subbasinOpacity : .34)}}, before);
+      "fill-opacity":mode === "macro" ? .40 : (contrast ? Math.min(context.subbasinOpacity, .33) : .34)}}, before);
 }
 const basinModeLayers = {
   macro:["basin-macro-fill"],
