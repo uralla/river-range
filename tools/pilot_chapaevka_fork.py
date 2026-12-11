@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only source; produce a local Chapaevka counterfactual and audit report."""
 import argparse
-from collections import defaultdict
+from collections import defaultdict, deque
 import json
 import math
 from pathlib import Path
@@ -24,7 +24,7 @@ def graph(path):
         if "basin_id" in fields:
             raise ValueError("Для опыта нужен проход по единому водосбору, не L08.")
         rows = {r[0]:r[1:] for r in db.execute("""SELECT fid,node_from,node_to,length_m,osm_id,
-            raw_index,river_index,upstream_unique_km,braid_id,name
+            raw_index,river_index,upstream_unique_km,braid_id,name,rank_status
             FROM osm_segments WHERE waterway='river' ORDER BY fid""")}
     incoming = defaultdict(list)
     for fid, row in rows.items():
@@ -62,12 +62,13 @@ def locate(path, rows, incoming):
     if layer.GetSpatialRef().GetAuthorityCode(None) != "4326":
         raise ValueError("Нужен EPSG:4326.")
     layer.SetSpatialFilterRect(*AREA)
-    local, matches = [], []
+    local, matches, window = [], [], set()
     for feature in layer:
         fid = feature.GetFID()
         if fid not in rows:
             continue
         row = rows[fid]
+        window.add(fid)
         if row[7] != GROUP:
             continue
         local.append(fid)
@@ -79,13 +80,13 @@ def locate(path, rows, incoming):
                     matches.append((main[0],fid))
     if len(matches) != 1:
         raise ValueError(f"Контрольный вход Волга → Старая Волга не однозначен: {len(matches)}")
-    return local, matches[0]
+    return local, matches[0], window
 
 
 def proposal(rows, incoming, local, gate):
     checks, edits, controls = [], {}, []
     for fid in local:
-        source, target, length, osm, raw, final, km, group, name = rows[fid]
+        source, target, length, osm, raw, final, km, group, name, status = rows[fid]
         major = (name or "").strip().casefold() in MAIN_NAMES
         # Compare every major control, high raw case, and disproportionate group override.
         if raw is None or final is None or km is None or not (
@@ -115,6 +116,44 @@ def proposal(rows, incoming, local, gate):
         raise ValueError("Нужны неизменные контрольные сегменты Волги и изменения на боковых руслах.")
     return edits, checks, controls
 
+
+def relax_tails(rows, incoming, window, edits, checks):
+    """Stop excess *rank raises* propagating beyond the edited braid."""
+    outgoing = defaultdict(list)
+    for fid in window:
+        outgoing[rows[fid][0]].append(fid)
+
+    queue = deque(sorted(edits))
+    original_checks = len(checks)
+    tail_changes = {}
+    while queue:
+        parent = queue.popleft()
+        for fid in outgoing.get(rows[parent][1], ()):
+            source, _, _, osm, raw, final, km, group, name, status = rows[fid]
+            if ((name or "").strip().casefold() in MAIN_NAMES or group
+                    or status != "normal" or raw is None or final is None or km is None
+                    or final - raw < RAISE_GAP):
+                continue
+            # Keep any still-justified rank, taking *all* incoming edges into account.
+            ranks = [edits[inlet][1] if inlet in edits else rows[inlet][5]
+                     for inlet in incoming[source] if inlet != fid]
+            floor = max([raw, *(value for value in ranks if value is not None)])
+            current = edits[fid][1] if fid in edits else final
+            if floor >= current:
+                continue
+            edits[fid] = (raw, floor, km)
+            tail_changes[fid] = {"fid":fid, "osm":osm, "name":name, "old_raw":raw,
+                                 "old_rank":final, "new_raw":raw, "new_rank":floor,
+                                 "old_km":round(km,3), "new_km":round(km,3),
+                                 "reason":"downstream_raise_after_braid"}
+            queue.append(fid)
+    checks.extend(tail_changes.values())
+    print(f"Снижения внутри группы: {original_checks}; завышенные отростки ниже группы: {len(tail_changes)}.")
+    for item in tail_changes.values():
+        if str(item["osm"]) == "354763450":
+            print(f"Каржинный 354763450, FID {item['fid']}: {item['old_rank']} → {item['new_rank']}.")
+    if not any(str(item["osm"]) == "354763450" for item in tail_changes.values()):
+        print("Каржинный не прошёл критерий: для него ничего не меняю автоматически.")
 
 def write_output(source, folder, edits, checks, controls, gate):
     target = folder/"candidate.gpkg"
@@ -165,9 +204,10 @@ def main():
     ogr.UseExceptions()
     try:
         rows, incoming = graph(args.source)
-        local, gate = locate(args.source, rows, incoming)
+        local, gate, window = locate(args.source, rows, incoming)
         print(f"Вход найден; проверяю {len(local)} участков группы {GROUP} по полному графу Волги…", flush=True)
         result = proposal(rows, incoming, local, gate)
+        relax_tails(rows, incoming, window, result[0], result[1])
         args.output.mkdir(exist_ok=False)
         write_output(args.source, args.output, *result, gate)
     except (OSError, sqlite3.Error, ValueError, RuntimeError, subprocess.SubprocessError) as err:
