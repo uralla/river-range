@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 from osgeo import ogr, gdal
 
@@ -160,23 +161,47 @@ def download(url, dest, resume=False):
         return
     part = dest.with_name(dest.name + ".part")
     command = ["curl", "--fail", "--location", "--silent", "--show-error",
-               "--retry", "4", "--connect-timeout", "20", "--output", str(part)]
+               "--connect-timeout", "20", "--output", str(part)]
     if resume:
-        command += ["--continue-at", "-"]
-    with subprocess.Popen([*command, url]) as proc:
-        while True:
-            try:
-                status = proc.wait(timeout=30)
-                break
-            except subprocess.TimeoutExpired:
-                progress = part.stat().st_size if part.is_file() else 0
-                say(f"Загружено: {progress / VOLUME:.2f} ГиБ")
-        if status:
-            raise subprocess.CalledProcessError(status, command)
-    if not part.is_file() or not part.stat().st_size:
+        # A fresh curl reads the current .part size every time. Do not have curl
+        # retry from the old offset internally after a partial transfer.
+        command += ["--continue-at", "-", "--speed-limit", "1024", "--speed-time", "120"]
+    else:
+        command += ["--retry", "4"]
+
+    def size():
+        return part.stat().st_size if part.is_file() else 0
+
+    failures = 0
+    while True:
+        before = size()
+        transfer = [*command, "--write-out", "%{http_code}", url]
+        with subprocess.Popen(transfer, stdout=subprocess.PIPE, text=True) as proc:
+            while True:
+                try:
+                    status = proc.wait(timeout=30)
+                    break
+                except subprocess.TimeoutExpired:
+                    say(f"Загружено: {size() / VOLUME:.2f} ГиБ")
+            http = proc.stdout.read().strip()
+        if status == 0:
+            break
+        transient = (status in {5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92}
+                     or (status == 22 and http in {"408", "429", "500", "502", "503", "504"}))
+        if not resume or not transient:
+            raise subprocess.CalledProcessError(status, transfer)
+        after = size()
+        failures = 0 if after - before >= 16 * 1024**2 else failures + 1
+        if failures >= 8:
+            raise RuntimeError(f"Восемь попыток без заметного прогресса; сохранено {after / VOLUME:.2f} ГиБ: {part}")
+        delay = min(120, 10 * 2**max(0, failures - 1))
+        say(f"Передача прервалась (curl {status}); сохранено {after / VOLUME:.2f} ГиБ. "
+            f"Продолжу через {delay} с.")
+        time.sleep(delay)
+
+    if not size():
         raise ValueError(f"Пустая загрузка: {url}")
     part.replace(dest)
-
 
 def verify(planet, checksum):
     expected = checksum.read_text().split()[0].lower()
