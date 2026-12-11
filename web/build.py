@@ -21,6 +21,7 @@ from osgeo import ogr, osr
 
 from scale_sample import sample
 from isolation import isolated_segments
+from progressive_rank import EPS, spans, split_line
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -28,8 +29,8 @@ from backend.osm_snapshot import for_build
 
 VERSION = "5.24.1"
 INTEGRITY = "HyiYBwtsbk3L1n1EPLJHWqdoyMiF80n7tEYXFZyu2m1TjvaNx6KMLiFeDdmszt1/mq2zvsR1TJuX/NMu5BonXQ=="
-NUMERIC = ("river_index", "raw_index", "upstream_unique_km", "length_m", "mainstem")
-TEXT_FIELDS = ("name", "waterway", "basin_id", "osm_id", "rank_status", "braid_id", "intermittent", "macro_basin")
+NUMERIC = ("river_index", "raw_index", "upstream_unique_km", "length_m", "mainstem", "baseline_rank")
+TEXT_FIELDS = ("name", "waterway", "basin_id", "osm_id", "rank_status", "braid_id", "intermittent", "macro_basin", "progressive_status")
 ASSETS = {"maplibre-gl.js": "dist/maplibre-gl.js",
           "maplibre-gl.css": "dist/maplibre-gl.css", "LICENSE.txt": "LICENSE.txt"}
 LAYERS = {"main": {"minzoom": 5}, "tributaries": {"minzoom": 8},
@@ -86,9 +87,36 @@ def rank_comparison_points(audit):
     return {"type": "FeatureCollection", "features": result}
 
 
+def progressive_pieces(row, geometry, distance):
+    if (row["rank_status"] != "normal" or row["braid_id"] not in (None, 0, "0", "") or
+        row["raw_index"] != row["river_index"]):
+        return "topology_review", []
+    length, total = row["length_m"], row["upstream_unique_km"]
+    if (length is None or total is None or not math.isfinite(length) or not math.isfinite(total) or
+        length <= EPS or total*1000 < length - .01 or
+        ogr.GT_Flatten(geometry.GetGeometryType()) != ogr.wkbLineString):
+        return "unavailable", []
+    points = [(a,b) for a,b,*_ in geometry.GetPoints()]
+    if any(abs(a[0]-b[0]) > 180 for a,b in zip(points,points[1:])):
+        return "unavailable", []
+    upstream = max(0, total*1000-length)
+    seed = 2 if upstream < .01 and row["headwater_hint"] == 2 else 1
+    plan = list(spans(upstream, length, seed))
+    if len(plan) == 1:
+        return "progressive", [(geometry, plan[0][2], length, upstream+length)]
+    parts = []
+    for path, (a,b,rank) in zip(split_line(points, plan, distance), plan, strict=True):
+        section = ogr.Geometry(ogr.wkbLineString)
+        for x,y in path:
+            section.AddPoint_2D(x,y)
+        parts.append((section, rank, b-a, upstream+b))
+    return "progressive", parts
+
+
 def build(args):
     osm_snapshot = for_build(args.gpkg, getattr(args, "osm_snapshot_timestamp", None))
     full = getattr(args, "full_network", False)
+    progressive = getattr(args, "progressive_ranks", False)
     ogr.UseExceptions()
     source = ogr.Open(str(args.gpkg), 0)
     if source is None:
@@ -106,6 +134,26 @@ def build(args):
     wgs = osr.SpatialReference()
     wgs.ImportFromEPSG(4326)
     wgs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    distance = None
+    if progressive:
+        required = {"river_index","raw_index","upstream_unique_km","length_m","braid_id","rank_status","headwater_hint"}
+        if not required <= fields or not srs.IsSame(wgs):
+            raise ValueError("Для пилота нужен 01-ranked.gpkg с диагностикой и EPSG:4326.")
+        try:
+            from pyproj import Geod
+        except ImportError as e:
+            if not hasattr(ogr.Geometry, "GeodesicLength"):
+                raise ValueError("Для прогрессии нужен GDAL с GeodesicLength или python3-pyproj.") from e
+
+            def distance(a,b):
+                edge = ogr.Geometry(ogr.wkbLineString)
+                edge.AssignSpatialReference(wgs)
+                edge.AddPoint_2D(*a)
+                edge.AddPoint_2D(*b)
+                return edge.GeodesicLength()
+        else:
+            geod = Geod(ellps="WGS84")
+            distance = lambda a,b: geod.inv(*a, *b)[2]
     if full:
         print("Проверяю изолированные сегменты полного слоя…", flush=True)
     isolated = isolated_segments(layer, fields)
@@ -175,6 +223,7 @@ def build(args):
         totals = dict.fromkeys(tiers, 0)
         has_basin = False
         isolated_visible = 0
+        counts = {"progressive": 0, "topology_review": 0, "unavailable": 0}
         ds.StartTransaction()
         if full:
             print("Готовлю слои тайлов из GeoPackage…", flush=True)
@@ -210,9 +259,27 @@ def build(args):
                 if column != "macro_basin" and column in fields and row[column] is not None:
                     f.SetField(column, str(row[column]))
                     has_basin |= column == "basin_id" and str(row[column]) != ""
-            f.SetGeometry(geom)
-            dst.CreateFeature(f)
-            totals[tier] += 1
+            mode, parts = "", []
+            if progressive and waterway == "river":
+                mode, parts = progressive_pieces(row, geom, distance)
+                counts[mode] += 1
+                f.SetField("progressive_status", mode)
+                if row["river_index"] is not None:
+                    f.SetField("baseline_rank", float(row["river_index"]))
+            if parts:
+                for geometry, new_rank, length, end in parts:
+                    # FIDs in the output must be separate, even when the way ID is shared.
+                    f.SetFID(-1)
+                    f.SetGeometry(geometry)
+                    f.SetField("river_index", float(new_rank))
+                    f.SetField("length_m", float(length))
+                    f.SetField("upstream_unique_km", float(end/1000))
+                    dst.CreateFeature(f)
+                    totals[tier] += 1
+            else:
+                f.SetGeometry(geom)
+                dst.CreateFeature(f)
+                totals[tier] += 1
         ds.CommitTransaction()
         tiers.clear()
         ds = None
@@ -234,6 +301,8 @@ def build(args):
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
                 "features": totals, "hasBasin": has_basin, "macroBasins": sorted(used_groups)}
+        if progressive:
+            meta["progressive_ranks"] = counts
         if osm_snapshot is not None:
             meta["osm_snapshot"] = osm_snapshot
         if isolated is not None:
@@ -288,12 +357,15 @@ def main():
     audit_args.add_argument("--rank-comparison", type=Path, help="Отчёт compare_rank_passes.py")
     parser.add_argument("--no-activate", action="store_true", help="Не менять активный выпуск")
     parser.add_argument("--maxzoom", type=int, choices=range(11, 15), default=13)
+    parser.add_argument("--progressive-ranks", action="store_true", help="Пилот: делить обычные участки на порогах ранга")
     parser.add_argument("--full-network", action="store_true", help="Отчёт о прогрессе и лимит 2 МиБ на тайл")
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),
                         help="Отбор линий по WGS84; целые пересекающие линии сохраняются")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.release):
         parser.error("Неподходящий идентификатор выпуска")
+    if args.progressive_ranks and (not args.bbox or not args.no_activate):
+        parser.error("--progressive-ranks требует --bbox и --no-activate; полный выпуск не меняется.")
     if args.full_network and args.bbox:
         parser.error("--full-network несовместим с --bbox")
     if args.scale_audit and not args.no_activate:

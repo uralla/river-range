@@ -346,7 +346,7 @@ async function start() {
   current = release === latest.release ? latest : await json(`river-tiles/${release}/manifest.json`);
   if (current.release !== release) throw new Error("Некорректный манифест выпуска");
   showAudit ||= current.audit_kind === "rank-comparison";
-  const context = current.audit_kind === "rank-comparison" ?
+  const context = (current.audit_kind === "rank-comparison" || (current.progressive_ranks && latest.audit_kind === "rank-comparison")) ?
     await fetch(absolute("qa-context.json"), {cache:"no-cache", signal:AbortSignal.timeout(3500)})
       .then(r => r.ok ? r.json() : null).then(d => validContext(d) ? d : null).catch(() => null) : null;
   const version = $("osm-version");
@@ -628,7 +628,13 @@ async function start() {
       if (p.basin_id) lines.push(`${context ? "ID водосбора в расчёте" : "Суббассейн"}: ${p.basin_id}`);
       else if (coverage) lines.push("Суббассейн: не вычислялся в этом выпуске");
       if (p.isolated === 1) lines.push("На обоих концах нет стыков в этом расчёте.");
-      if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);
+      if (p.progressive_status === "progressive") {
+        lines.push(`Ранг целого участка в исходном выпуске: ${p.baseline_rank}`);
+      } else {
+        if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);
+        if (p.progressive_status === "topology_review") lines.push("Спорный стык, цикл или рукав: исходный ранг сохранён для проверки.");
+        if (p.progressive_status === "unavailable") lines.push("Не хватает надёжных данных для деления по порогам.");
+      }
       if (p.upstream_unique_km != null) lines.push(`Сеть выше по течению: ${p.upstream_unique_km.toFixed(3)} км`);
       if (p.length_m != null) lines.push(`Длина сегмента: ${p.length_m.toFixed(1)} м`);
       if (p.braid_id && p.braid_id !== "0") lines.push(`Группа рукавов: ${p.braid_id}`);
@@ -637,7 +643,7 @@ async function start() {
       show(e.lngLat, p.name || "Без названия", lines);
     });
     if (!showAudit || !current.audit_points || map.getLayer(auditLayer)) {
-      message(`${selection || !selectedSource.release ? "Предпросмотр: " + current.release : selectedSource.label}${scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${showAudit && current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
+      message(`${selection || !selectedSource.release ? "Предпросмотр: " + current.release : selectedSource.label}${current.progressive_ranks ? " · ранг по длине" : scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${showAudit && current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
     }
   });
   if (!showAudit || current.audit_kind === "rank-comparison") return;
