@@ -6,17 +6,21 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 
 from publish_viewer import publish_viewer
 
-MAX_SIZE = 8 * 1024 * 1024
+MAX_SIZE = 2 * 1024 * 1024
+MIN_RANK = 6
+OVERVIEW_FILTER = (f"COALESCE(river_index,0)>={MIN_RANK} OR "
+                   f"COALESCE(baseline_rank,0)>={MIN_RANK} OR COALESCE(mainstem,0)=1")
 EXTENT = 4096
 
 
 def overview_options():
-    return ["-dsco", f"MAX_SIZE={MAX_SIZE}", "-dsco", f"EXTENT={EXTENT}",
+    return ["-where", OVERVIEW_FILTER, "-dsco", f"MAX_SIZE={MAX_SIZE}", "-dsco", f"EXTENT={EXTENT}",
             "-dsco", "MAX_FEATURES=500000"]
 
 
@@ -66,10 +70,14 @@ def precision(blob):
     return extents
 
 
-def verify(tiles):
+def verify(tiles, index=None):
     paths = sorted(tiles.glob("5/*/*.mvt"))
     if not paths:
-        raise ValueError("Не создано ни одного обзорного тайла")
+        if index is not None:
+            with sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True) as db:
+                if db.execute(f"SELECT 1 FROM main WHERE {OVERVIEW_FILTER} LIMIT 1").fetchone() is None:
+                    return []  # A small area may deliberately have no overview rivers.
+        raise ValueError("Не создано ни одного обзорного тайла, хотя есть крупные реки")
     for path in paths:
         extents = precision(path.read_bytes())
         if not extents or any(n != EXTENT for n in extents):
@@ -98,7 +106,7 @@ def refresh(run):
                                 "-dsco", "FORMAT=DIRECTORY", "-dsco", "TILE_EXTENSION=mvt",
                                 "-dsco", "COMPRESS=NO", "-dsco", "MINZOOM=5", "-dsco", "MAXZOOM=5",
                                 "-dsco", "SIMPLIFICATION_MAX_ZOOM=0", *overview_options()], check=True)
-                tiles = verify(stage)
+                tiles = verify(stage, db)
                 old_extents = sorted({extent for tile in (target/"5").glob("*/*.mvt")
                                       for extent in precision(tile.read_bytes())})
                 print(f"{release}: прежняя точность z5: {old_extents or 'нет тайлов'}", flush=True)
