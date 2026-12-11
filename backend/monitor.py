@@ -101,14 +101,37 @@ def queue_rows(work):
         return ["  Очередь временно недоступна"]
 
 
-def process_marker(state, result="", known=False):
-    if state == "failed" or (result and result != "success" and state not in {"active", "activating"}):
+def process_marker(state, result="", known=False, journal_outcome=None):
+    if state == "failed":
         return "*"
     if state in {"active", "activating", "reloading", "deactivating"}:
         return ">"
-    if state == "inactive" and known:
+    if result and result != "success":
+        return "*" if result != "signal" or journal_outcome != "stopped" else "!"
+    if journal_outcome == "failed":
         return "*"
+    if journal_outcome == "finished":
+        return "✓"
+    if journal_outcome == "stopped" or (state == "inactive" and known):
+        return "!"
     return "·"
+
+
+def last_outcome(lines):
+    # A --collect unit can lose Result after it is unloaded. Consult the most
+    # recent lifecycle in the journal and never reuse a previous run's failure.
+    for line in reversed(lines):
+        if re.search(r"Failed with result|(?:Main|Control) process exited.*(?:/FAILURE|status=[1-9]\d*/)", line):
+            return "failed"
+        if re.match(r"^(?:Stopping|Stopped) ", line):
+            return "stopped"
+        if line.startswith("Finished "):
+            return "finished"
+        if re.search(r"Deactivated successfully", line):
+            return "finished"
+        if re.match(r"^(?:Starting|Started) ", line):
+            return None
+    return None
 
 
 def view(work, unit, seen=None):
@@ -121,21 +144,20 @@ def view(work, unit, seen=None):
     out, err = command(*unit_args)
     fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
     proc_row = len(output)
-    output.append(f"  {unit}: {fields.get('ActiveState','?')}/{fields.get('SubState','?')}"
-                  f"  PID {fields.get('MainPID','—')}  память {human(fields.get('MemoryCurrent'))}"
-                  f"  CPU {cpu(fields.get('CPUUsageNSec'))}  результат {fields.get('Result','—')}")
+    output.append("")
     if not fields and err:
         output.append("  " + err)
     journal, journal_err = command("journalctl", *scope, "-u", unit, "-n", "100", "--no-pager", "-o", "cat")
     lines = journal.splitlines()
     if lines or fields.get("ActiveState") in {"active", "activating", "failed"}:
         seen.add(unit)
-    marker = process_marker(fields.get("ActiveState"), fields.get("Result"), unit in seen)
-    # A transient --collect unit can disappear from systemd after termination.
-    if marker == "·" and any(re.search(r"Failed with result|Deactivated successfully|Stopped ", line)
-                             for line in lines[-8:]):
-        marker = "*"
-    output[proc_row] = "  " + marker + " " + output[proc_row].lstrip()
+    state = fields.get("ActiveState")
+    marker = process_marker(state, fields.get("Result"), unit in seen, last_outcome(lines))
+    status = {">":"работает", "*":"сбой", "✓":"завершено без ошибки",
+              "!":"остановлен", "·":"нет данных" if not state else "не запущен"}[marker]
+    output[proc_row] = (f"  {marker} {unit}: {state or '?'}/{fields.get('SubState','?')}"
+                        f"  PID {fields.get('MainPID','—')}  память {human(fields.get('MemoryCurrent'))}"
+                        f"  CPU {cpu(fields.get('CPUUsageNSec'))}  {status}")
     phases = [line for line in lines if re.match(r"\[\d+/\d+\]", line)]
     if phases:
         output.append("  Последний этап: " + phases[-1])
@@ -210,7 +232,7 @@ def style_row(line, enabled):
 
 
 SPINNER = "|/-\\"
-PROCESS_ROW = re.compile(r"^(  )([>*·])( river-range-[a-z-]+\.service:.*)$")
+PROCESS_ROW = re.compile(r"^(  )([>!*✓·])( river-range-[a-z-]+\.service:.*)$")
 
 
 def frame_row(row, color, tick=None):
@@ -222,9 +244,11 @@ def frame_row(row, color, tick=None):
         marker = SPINNER[tick % len(SPINNER)] if tick is not None else "|"
         kind = "ok"
     else:
-        kind = "error" if marker == "*" else "neutral"
+        kind = {"*":"error", "!":"wait", "✓":"ok", "·":"neutral"}[marker]
+        if marker == "!":
+            marker = "*"
     if color:
-        if marker == "*":
+        if kind in {"error","wait"} and marker == "*":
             return f"{indent}\033[{PALETTE[kind]}m{marker}{label}{RESET}"
         marker = f"\033[{PALETTE[kind]}m{marker}{RESET}"
     return indent + marker + style_row(label, color)
