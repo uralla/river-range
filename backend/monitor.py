@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Read-only live terminal view for River Range workers and the tile servers."""
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+UNITS = ("river-range-volga.service", "river-range-preview-jobs.service",
+         "river-range-local-rivers.service", "river-range-local-relief.service",
+         "river-range-schedule.service")
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+STATS = {}
+SYSTEM_UNITS = ("river-range-russia-streams.service", "river-range-relief.service")
+
+
+def cpu(v):
+    try:
+        n = int(v)
+        return f"{n / 1e9:.0f} с" if 0 <= n < 2**64-1 else "—"
+    except (ValueError,TypeError):
+        return "—"
+
+
+
+def command(*args):
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=2)
+        return p.stdout, p.stderr.strip()
+    except (OSError, subprocess.TimeoutExpired) as err:
+        return "", str(err)
+
+
+def human(v):
+    try:
+        n = int(v)
+    except (ValueError, TypeError):
+        return "—"
+    if n < 0 or n >= 2**64-1:
+        return "—"
+    for unit in ("Б", "КиБ", "МиБ", "ГиБ", "ТиБ"):
+        if n < 1024 or unit == "ТиБ":
+            return f"{n:.1f} {unit}" if unit != "Б" else f"{n} Б"
+        n /= 1024
+
+
+def files(path):
+    stamp = time.monotonic()
+    if path in STATS and stamp - STATS[path][0] < 12:
+        return STATS[path][1]
+    count = size = 0
+    for root, dirs, names in os.walk(path, followlinks=False):
+        for name in names:
+            if name.endswith(".mvt"):
+                try:
+                    size += (Path(root)/name).stat(follow_symlinks=False).st_size
+                    count += 1
+                except OSError:
+                    pass
+    STATS[path] = (stamp, (count, size))
+    return count, size
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def records(work):
+    folders = [p for family in ("volga", "belaya") for p in work.glob(f"{family}-lazy.*") if p.is_dir()]
+    for family in ("volga", "belaya"):
+        latest = [p for p in folders if p.name.startswith(family + "-")]
+        latest.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for i, folder in enumerate(latest):
+            info = read(folder/"index/monitor.json")
+            stamp = info.get("timestamp")
+            live = isinstance(stamp, (int, float)) and 0 <= time.time()-stamp < 8
+            if i == 0 or live:
+                yield folder, info, live
+
+
+def queue_rows(work):
+    import sqlite3
+    from contextlib import closing
+    path = work/"backend/server/tasks.sqlite3"
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.2)) as db:
+            return [f"  #{i} {job}: {state} {detail}" for i,job,state,detail in db.execute(
+                """SELECT id,job,state,detail FROM queue ORDER BY
+                (state IN ('running','waiting','queued')) DESC,id DESC LIMIT 5""")]
+    except sqlite3.Error:
+        return ["  Очередь временно недоступна"]
+
+
+def view(work, unit):
+    output = [f"River Range • {datetime.now().astimezone():%H:%M:%S}    Ctrl+C — выход", "",
+              "СЛУЖБЫ / РАСЧЁТЫ"]
+    scope = [] if unit in SYSTEM_UNITS else ["--user"]
+    unit_args = ["systemctl", *scope, "show", unit, *[f"--property={k}" for k in
+                 ("ActiveState","SubState","Result","MainPID","CPUUsageNSec","MemoryCurrent")]]
+    out, err = command(*unit_args)
+    fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+    output.append(f"  {unit}: {fields.get('ActiveState','?')}/{fields.get('SubState','?')}"
+                  f"  PID {fields.get('MainPID','—')}  память {human(fields.get('MemoryCurrent'))}"
+                  f"  CPU {cpu(fields.get('CPUUsageNSec'))}  результат {fields.get('Result','—')}")
+    if not fields and err:
+        output.append("  " + err)
+    journal, journal_err = command("journalctl", *scope, "-u", unit, "-n", "100", "--no-pager", "-o", "cat")
+    lines = journal.splitlines()
+    phases = [line for line in lines if re.match(r"\[\d+/\d+\]", line)]
+    if phases:
+        output.append("  Последний этап: " + phases[-1])
+    run_lines = [line for line in lines if line.startswith("Прогон Волги:")]
+    if run_lines:
+        output.append("  " + run_lines[-1])
+    causes = [line for line in lines if re.search(r"остановлен[ао]|^[A-Za-z]+Error:|^ERROR", line)
+              and not line.startswith("subprocess.CalledProcessError:")]
+    if causes:
+        output.append("  Последняя ошибка в журнале: " + causes[-1])
+    other_units = [name for name in UNITS if name != unit]
+    states, _ = command("systemctl", "--user", "show", "--property=Id", "--property=ActiveState", *other_units)
+    for section in states.split("\n\n"):
+        block = dict(line.split("=",1) for line in section.splitlines() if "=" in line)
+        if "Id" in block:
+            output.append(f"  {block['Id']}: {block.get('ActiveState', '—')}")
+    output += queue_rows(work)
+    output += ["", "КАРТА / ТАЙЛЫ"]
+    for folder, info, live in records(work):
+        count, n = files(folder/"index/cache")
+        pre, p = files(folder/"http/river-tiles")
+        output.append(f"  {folder.name}: готовые {pre} / {human(p)} · кэш {count} / {human(n)}")
+        if not live:
+            output.append("    Нет живых данных от сервера тайлов")
+            continue
+        output.append(f"    Порт {info['port']} | сейчас запросов: {len(info['requests'])}, "
+                      f"строятся: {info['active']} | кэш: {info['hit']} | генераций: {info['miss']} | ошибок: {info['failed']}")
+        for req in (info["requests"][:4] or info["recent"][:3]):
+            output.append(f"      {req['method']} {req['tile']} "
+                          f"{req.get('result') or req.get('code') or 'в работе'}  {req['seconds']:.3f} с")
+    output += ["", f"ЖУРНАЛ {unit}", *(lines[-8:] or [journal_err or "Нет записей"])]
+    return [CONTROL.sub(" ", line) for line in output]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--unit", default=UNITS[0], choices=UNITS+SYSTEM_UNITS, help="Служба для подробного журнала")
+    parser.add_argument("--work", type=Path, default=Path(__file__).resolve().parents[2]/"work")
+    parser.add_argument("--once", action="store_true", help="Один снимок без перерисовки")
+    args = parser.parse_args()
+    if args.once or not sys.stdout.isatty():
+        print("\n".join(view(args.work,args.unit)))
+        return
+    print("\033[?1049h\033[?25l", end="", flush=True)
+    try:
+        while True:
+            width, height = shutil.get_terminal_size((115, 36))
+            rows = view(args.work,args.unit)
+            if len(rows) >= height:
+                n = max(3, height // 4)
+                rows = rows[:height-n-2] + ["…"] + rows[-n:]
+            print("\033[H\033[2J" + "\n".join(row[:width-1] for row in rows), end="", flush=True)
+            time.sleep(2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        print("\033[?25h\033[?1049l", end="", flush=True)
+
+
+if __name__ == "__main__":
+    main()
