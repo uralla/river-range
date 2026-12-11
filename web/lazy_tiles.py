@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""LAN preview only: immutable, indexed Belaya releases and a bounded tile cache."""
+import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+from threading import BoundedSemaphore, Lock
+from urllib.parse import urlsplit
+
+TILE = re.compile(r"/river-tiles/([a-z0-9][a-z0-9-]{0,63})/(\d{1,2})/(\d{1,4})/(\d{1,4})\.mvt")
+MAX_BYTES = 2 * 1024 * 1024
+MARGIN = 1 / 16
+
+
+def envelope(z, x, y):
+    n = 1 << z
+    lon = lambda u: u * 360 / n - 180
+    lat = lambda v: math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * v / n))))
+    return (lon(x - MARGIN), lat(y + 1 + MARGIN),
+            lon(x + 1 + MARGIN), lat(y - MARGIN))
+
+
+class Tiles:
+    def __init__(self, root, store):
+        self.store = store
+        self.cache = store / "cache"
+        self.cache.mkdir(exist_ok=True, mode=0o700)
+        self.workers = BoundedSemaphore(2)
+        self.locks = [Lock() for _ in range(128)]
+        self.release = {}
+        for db in store.glob("*.gpkg"):
+            path = root / "river-tiles" / db.stem / "manifest.json"
+            if path.is_file():
+                meta = json.loads(path.read_text())
+                if meta.get("basin_clip") and meta["release"] == db.stem:
+                    self.release[db.stem] = meta
+        if not self.release:
+            raise ValueError("Нет готового индексированного выпуска")
+
+    def get(self, release, z, x, y):
+        meta = self.release[release]
+        coords = envelope(z, x, y)
+        w, s, e, n = meta["bounds"]
+        if coords[0] > e or coords[2] < w or coords[1] > n or coords[3] < s:
+            return b"", "OUTSIDE"
+        target = self.cache / release / str(z) / str(x) / (str(y) + ".mvt")
+        if target.is_file():
+            return target.read_bytes(), "HIT"
+        lock = self.locks[hash(target) % len(self.locks)]
+        if not lock.acquire(timeout=12):
+            raise TimeoutError("Очередь тайла")
+        try:
+            if target.is_file():
+                return target.read_bytes(), "HIT"
+            if not self.workers.acquire(timeout=12):
+                raise TimeoutError("Очередь построения")
+            try:
+                data = self.build(release, z, x, y, coords, meta["layers"])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+                    temp = Path(f.name)
+                    try:
+                        f.write(data)
+                        f.close()
+                        temp.replace(target)
+                    finally:
+                        temp.unlink(missing_ok=True)
+                return data, "MISS"
+            finally:
+                self.workers.release()
+        finally:
+            lock.release()
+
+    def build(self, release, z, x, y, coords, layers):
+        active = [key for key in ("main", "tributaries", "details")
+                  if key in layers and layers[key] <= z]
+        if not active:
+            return b""
+        box = list(map(str, coords))
+        with tempfile.TemporaryDirectory(dir=self.store, prefix=".tile-") as directory:
+            dest = Path(directory) / "mvt"
+            config = json.dumps({key: {"minzoom": z, "maxzoom": z} for key in active})
+            subprocess.run(
+                ["ogr2ogr", "-q", "-f", "MVT", str(dest), str(self.store / (release + ".gpkg")),
+                 *active, "-spat", *box, "-clipsrc", *box,
+                 "-dsco", "FORMAT=DIRECTORY", "-dsco", "TILE_EXTENSION=mvt",
+                 "-dsco", "COMPRESS=NO", "-dsco", f"MINZOOM={z}", "-dsco", f"MAXZOOM={z}",
+                 "-dsco", "SIMPLIFICATION=1", "-dsco", "SIMPLIFICATION_MAX_ZOOM=0",
+                 "-dsco", f"CONF={config}", "-dsco", f"MAX_SIZE={MAX_BYTES}", "--config", "GDAL_NUM_THREADS", "1"],
+                check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            path = dest / str(z) / str(x) / (str(y) + ".mvt")
+            return path.read_bytes() if path.is_file() else b""
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def list_directory(self, path):
+        self.send_error(404)
+        return None
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(35)
+
+    def do_GET(self):
+        self.respond(False)
+
+    def do_HEAD(self):
+        self.respond(True)
+
+    def respond(self, head):
+        match = TILE.fullmatch(urlsplit(self.path).path)
+        if not match:
+            return super().do_HEAD() if head else super().do_GET()
+        release, *parts = match.groups()
+        z, x, y = map(int, parts)
+        meta = self.server.tiles.release.get(release)
+        if meta is None or not 5 <= z <= min(meta["maxzoom"], 12) or max(x, y) >= 1 << z:
+            return self.send_error(404)
+        try:
+            if z == 5:
+                static = Path(self.directory) / "river-tiles" / release / "5" / str(x) / (str(y) + ".mvt")
+                data, status = (static.read_bytes() if static.is_file() else b""), "STATIC"
+            elif head:
+                # A metadata request must not start a tile render.
+                cached = self.server.tiles.cache / release / str(z) / str(x) / (str(y) + ".mvt")
+                if not cached.is_file():
+                    return self.send_error(404)
+                data, status = cached.read_bytes(), "HIT"
+            else:
+                data, status = self.server.tiles.get(release, z, x, y)
+        except (OSError, subprocess.SubprocessError) as err:
+            self.log_error("Tile unavailable: %s", err)
+            self.send_response(503)
+            self.send_header("Retry-After", "2")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.mapbox-vector-tile")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, max-age=2592000, immutable")
+        self.send_header("X-River-Tile", status)
+        self.end_headers()
+        if not head:
+            self.wfile.write(data)
+
+
+class PreviewServer(ThreadingHTTPServer):
+    request_queue_size = 32
+    slots = BoundedSemaphore(24)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--store", type=Path, required=True)
+    parser.add_argument("--bind", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=18770)
+    args = parser.parse_args()
+    address = ipaddress.IPv4Address(args.bind)
+    if not (address.is_loopback or any(address in ipaddress.ip_network(net)
+            for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
+        parser.error("Предпросмотр только на loopback или LAN")
+    root, store = args.root.resolve(), args.store.resolve()
+    if store.is_relative_to(root):
+        parser.error("Индекс и кэш должны быть вне HTTP-каталога")
+    with PreviewServer((str(address), args.port), partial(Handler, directory=str(root))) as server:
+        server.tiles = Tiles(root, store)
+        print(f"Карта: http://{address}:{args.port}/", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

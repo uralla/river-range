@@ -192,6 +192,9 @@ def build(args):
     releases = args.root / "river-tiles"
     releases.mkdir(exist_ok=True)
     destination = releases / args.release
+    detail_db = args.lazy_store / (args.release + ".gpkg") if args.lazy_store else None
+    if detail_db and detail_db.exists():
+        raise ValueError(f"Хранилище уже существует: {detail_db}")
     if destination.exists():
         raise ValueError(f"Выпуск уже существует: {destination}. Используйте новый идентификатор.")
     if args.no_activate and not (args.root / "current.json").is_file():
@@ -333,14 +336,17 @@ def build(args):
         if not active:
             raise ValueError("В выбранной области нет линий подходящего ранга")
         tiles = temp / "tiles"
+        static = [name for name in active if LAYERS[name]["minzoom"] == 5] if detail_db else active
+        if not static:
+            raise ValueError("Нет обзорных рек для z5")
         if full:
             print(f"Строю векторные тайлы до z{args.maxzoom}…", flush=True)
-        subprocess.run(["ogr2ogr", "-f", "MVT", str(tiles), str(intermediate), *active,
+        subprocess.run(["ogr2ogr", "-f", "MVT", str(tiles), str(intermediate), *static,
                         "-dsco", "FORMAT=DIRECTORY", "-dsco", "TILE_EXTENSION=mvt",
                         "-dsco", "COMPRESS=NO", "-dsco", "MINZOOM=5",
-                        "-dsco", f"MAXZOOM={args.maxzoom}", "-dsco", "SIMPLIFICATION=1",
+                        "-dsco", f"MAXZOOM={5 if detail_db else args.maxzoom}", "-dsco", "SIMPLIFICATION=1",
                         "-dsco", "SIMPLIFICATION_MAX_ZOOM=0", "-dsco",
-                        "CONF=" + json.dumps({n: LAYERS[n] for n in active}),
+                        "CONF=" + json.dumps({n: LAYERS[n] for n in static}),
                         *(["-dsco", "MAX_SIZE=2097152"] if full else [])], check=True)
         if not any(tiles.glob("*/*/*.mvt")):
             raise ValueError("GDAL не создал ни одного тайла")
@@ -385,6 +391,8 @@ def build(args):
                 (temp / "vendor" / name).replace(assets / name)
         for name in ("index.html", "map.css", "map.js", "control.json"):
             (temp / name).replace(args.root / name)
+        if detail_db:
+            intermediate.rename(detail_db)
         tiles.rename(destination)
         if not args.no_activate:
             (temp / "current.json").write_text(json.dumps(current) + "\n")
@@ -410,6 +418,7 @@ def main():
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),
                         help="Отбор линий по WGS84; целые пересекающие линии сохраняются")
     parser.add_argument("--clip-basin", type=Path, help="Обрезать отображение по полигону водосбора, не меняя расчёт")
+    parser.add_argument("--lazy-store", type=Path, help="Сохранить индекс для расчёта деталей, заранее создать только z5")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.release):
         parser.error("Неподходящий идентификатор выпуска")
@@ -427,6 +436,11 @@ def main():
             parser.error("Неподходящие границы WGS84")
     try:
         args.root = args.root.resolve()
+        if args.lazy_store:
+            args.lazy_store = args.lazy_store.resolve()
+            if not args.clip_basin or args.lazy_store.is_relative_to(args.root):
+                raise ValueError("--lazy-store требует --clip-basin и закрытого каталога вне HTTP-корня")
+            args.lazy_store.mkdir(parents=True, exist_ok=True, mode=0o700)
         args.root.parent.mkdir(parents=True, exist_ok=True)
         with (args.root.parent / (args.root.name + ".build.lock")).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
