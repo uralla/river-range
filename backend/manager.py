@@ -528,13 +528,15 @@ def menu(manager):
                "5":lambda: manager.daemon("start"), "6":lambda: manager.daemon("stop"),
                "7":manager.doctor, "8":manager.publish_relief,
                "9":lambda: manager.logs("rivers"), "10":lambda: manager.logs("relief"),
-               "11":lambda: tile_job_server.menu(manager)}
+               "11":lambda: tile_job_server.menu(manager),
+               "12":lambda: subprocess.run([sys.executable, REPO/"backend/monitor.py",
+                                              "--work", manager.root/"work"], check=True)}
     while True:
         print("\nRiver Range\n1. Состояние и результаты\n2. Обработать реки\n3. Подготовить рельеф\n"
               "4. Статус планировщика\n5. Включить планировщик\n6. Отключить планировщик\n"
               "7. Проверить окружение\n8. Подключить готовый рельеф к карте\n"
               "9. Последние строки журнала рек\n10. Последние строки журнала рельефа\n"
-              "11. Сервер обработки и тайлов\n0. Выход")
+              "11. Сервер обработки и тайлов\n12. Живой монитор\n0. Выход")
         try:
             answer = input("Выбор: ").strip()
         except (EOFError, KeyboardInterrupt):
