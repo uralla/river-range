@@ -159,10 +159,10 @@ function placeDot() {
   }
   return {width:size, height:size, data};
 }
-function addPlaces(data, before, params) {
-  if (!Array.isArray(data?.places) || !data.places.length) return;
+function addPlaces(data, before, params, context) {
+  if (!context && (!Array.isArray(data?.places) || !data.places.length)) return;
   map.addImage("place-dot", placeDot(), {pixelRatio:2});
-  map.addSource("places", {type:"geojson", data:{
+  if (!context) map.addSource("places", {type:"geojson", data:{
     type:"FeatureCollection", features:data.places.map(([name, lon, lat, size, zoom, pop]) => ({
       type:"Feature", geometry:{type:"Point", coordinates:[lon,lat]},
       properties:{name, size, zoom, priority:zoom*10000000-pop}
@@ -170,22 +170,43 @@ function addPlaces(data, before, params) {
   }});
   const bySize = (major,town,village) =>
     ["match",["get","size"],"major",major,"town",town,village];
-  map.addLayer({id:placesLayer, type:"symbol", source:"places",
-    filter:["<=",["get","zoom"],["zoom"]],
+  const levels = context ? context.placeZooms : [null];
+  const layers = levels.map(zoom => zoom == null ? placesLayer : `${placesLayer}-${zoom}`);
+  levels.forEach((zoom, index) => map.addLayer({
+    id:layers[index], type:"symbol", source:context ? contextSource : "places",
+    ...(zoom == null ? {filter:["<=",["get","zoom"],["zoom"]]} :
+      {"source-layer":`p${zoom}`, minzoom:zoom}),
     layout:{"icon-image":"place-dot", "icon-size":bySize(1.05,.78,.50),
       "icon-padding":2, "text-field":["get","name"], "text-size":bySize(15,13,11),
       "text-font":["Arial","sans-serif"], "text-anchor":"left", "text-offset":[.53,0],
       "text-padding":3, "symbol-sort-key":["get","priority"]},
     paint:{"text-color":"#43342c","text-halo-color":"#f6f4ea","text-halo-width":1.4}
-  }, before);
+  }, before));
   const control = $("places-toggle");
   control.checked = params.get("places") !== "0";
   control.onchange = () => {
-    map.setLayoutProperty(placesLayer, "visibility", control.checked ? "visible" : "none");
+    for (const layer of layers) map.setLayoutProperty(layer, "visibility", control.checked ? "visible" : "none");
     $("places-credit").hidden = !control.checked;
   };
   control.onchange();
   $("places-control").hidden = false;
+}
+const contextSource = "qa-context";
+const contextColors = ["#92b9ad","#cdbf8e","#b1a7ce","#9cb8d3","#caa3a1","#b5c78b","#d8ab82","#a4b8aa"];
+function validContext(data) {
+  return /^ctx-[a-z0-9]{8}$/.test(data?.release ?? "") && data.maxzoom === 8 &&
+    Array.isArray(data.placeZooms) && data.placeZooms.length > 0 &&
+    data.placeZooms.every(z => [5,6,8,10,11,12].includes(z)) &&
+    new Set(data.placeZooms).size === data.placeZooms.length;
+}
+function addContextBasin(mode, before) {
+  const [id] = basinModeLayers[mode];
+  if (map.getLayer(id)) return;
+  map.addLayer({id, type:"fill", source:contextSource, "source-layer":mode,
+    minzoom:mode === "macro" ? 5 : 6,
+    paint:{"fill-color":["match",["get","tone"], ...contextColors.flatMap((c,i) => [i,c]), "#92b9ad"],
+      "fill-outline-color":mode === "macro" ? "#527e70" : "#6f7d8b",
+      "fill-opacity":mode === "macro" ? .40 : .34}}, before);
 }
 const basinModeLayers = {
   macro:["basin-macro-fill"],
@@ -325,6 +346,9 @@ async function start() {
   current = release === latest.release ? latest : await json(`river-tiles/${release}/manifest.json`);
   if (current.release !== release) throw new Error("Некорректный манифест выпуска");
   showAudit ||= current.audit_kind === "rank-comparison";
+  const context = current.audit_kind === "rank-comparison" ?
+    await fetch(absolute("qa-context.json"), {cache:"no-cache", signal:AbortSignal.timeout(3500)})
+      .then(r => r.ok ? r.json() : null).then(d => validContext(d) ? d : null).catch(() => null) : null;
   const version = $("osm-version");
   if (version) {
     const date = current.osm_snapshot?.date;
@@ -381,7 +405,7 @@ async function start() {
   }
   $("all").checked = params.get("all") === "1";
   const legacyMode = params.get("basins");
-  const defaultMode = current.macroBasins?.length ? "macro" : "none";
+  const defaultMode = context || current.macroBasins?.length ? "macro" : "none";
   const requestedMode = ({0:"none",1:"macro",none:"none",macro:"macro",sub:"sub"})[legacyMode] || defaultMode;
   const extent = [[current.bounds[0], current.bounds[1]], [current.bounds[2], current.bounds[3]]];
   map = new maplibregl.Map({
@@ -436,27 +460,41 @@ async function start() {
           "text-font":["sans-serif"], "symbol-spacing":400, "symbol-sort-key":["-", 0, rank]},
         paint: {"text-color":"#184655", "text-halo-color":"#ecf1e7", "text-halo-width":1.5}});
     }
-    placeData.then(data => addPlaces(data, "river-" + labelTiers[0][0] + "-name", params))
-      .catch(error => console.warn("Слой ориентиров недоступен", error));
+    const beforeLabels = "river-" + labelTiers[0][0] + "-name";
+    if (context) {
+      map.addSource(contextSource, {type:"vector", minzoom:5, maxzoom:context.maxzoom,
+        tiles:[absolute(`${context.release}/{z}/{x}/{y}.mvt`)
+          .replaceAll("%7B","{").replaceAll("%7D","}")]});
+      addPlaces(null, beforeLabels, params, context);
+    } else {
+      placeData.then(data => addPlaces(data, beforeLabels, params))
+        .catch(error => console.warn("Слой ориентиров недоступен", error));
+    }
     void addRelief(ids[0]);
     const selectBasins = $("basins");
     const options = Object.fromEntries([...selectBasins.options].map(option => [option.value, option]));
-    options.macro.disabled = !current.macroBasins?.length;
-    swatches([...(current.macroBasins || []), "other"]);
-    $("hydro-credit").hidden = !current.macroBasins?.length;
+    options.macro.disabled = !context && !current.macroBasins?.length;
+    options.sub.disabled = !context;
+    if (context) $("basin-legend-title").textContent = "Крупные водосборы: объединены по общему выходу.";
+    else swatches([...(current.macroBasins || []), "other"]);
+    $("hydro-credit").hidden = !context && !current.macroBasins?.length;
     let basinOverlay;
     function applyMode(mode) {
       selectBasins.value = options[mode] && !options[mode].disabled ? mode : "none";
       const chosen = selectBasins.value;
-      if (chosen !== "none" && basinOverlay) addBasinOverlay(basinOverlay, chosen, ids[0]);
+      if (chosen !== "none") {
+        if (context) addContextBasin(chosen, ids[0]);
+        else if (basinOverlay) addBasinOverlay(basinOverlay, chosen, ids[0]);
+      }
       for (const id of ids) map.setPaintProperty(id, "line-color",
-        chosen === "macro" && current.macroBasins?.length ? macroTone : riverTone);
+        chosen === "macro" && !context && current.macroBasins?.length ? macroTone : riverTone);
       for (const [key, layers] of Object.entries(basinModeLayers)) {
         for (const layer of layers) if (map.getLayer(layer)) {
           map.setLayoutProperty(layer, "visibility", key === chosen ? "visible" : "none");
         }
       }
-      $("basin-legend").hidden = chosen !== "macro";
+      $("basin-legend").hidden = chosen !== "macro" || Boolean(context);
+      if (context) $("basin-legend-title").hidden = chosen !== "macro";
       $("subbasin-legend").hidden = chosen !== "sub";
     }
     let changed = false;
@@ -470,7 +508,7 @@ async function start() {
     };
     applyMode(requestedMode);
     basinData.then(data => {
-      if (!validBasinOverlay(data)) return;
+      if (context || !validBasinOverlay(data)) return;
       basinOverlay = data;
       const groups = data.groups;
       options.macro.disabled = false;
@@ -537,13 +575,25 @@ async function start() {
       }
     }
     const hitLayers = () => $("audit").checked && map.getLayer(auditLayer) ? [auditLayer, ...ids] : ids;
+    function basinAt(point) {
+      const layer = basinModeLayers[selectBasins.value]?.[0];
+      if (!context || !layer || !map.getLayer(layer)) return null;
+      const item = map.queryRenderedFeatures(point, {layers:[layer]})[0];
+      if (!item) return null;
+      return `${selectBasins.value === "macro" ? "Крупный бассейн" : "Суббассейн L08"} · HydroBASINS ${item.properties.id}`;
+    }
     map.on("mousemove", e => {
-      map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, {layers: hitLayers()}).length ? "pointer" : "";
+      map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, {layers: hitLayers()}).length ||
+        basinAt(e.point) ? "pointer" : "";
     });
     map.on("click", e => {
       const {x,y} = e.point;
       const feature = map.queryRenderedFeatures([[x-5,y-5],[x+5,y+5]], {layers:hitLayers()})[0];
-      if (!feature) return;
+      const basin = basinAt(e.point);
+      if (!feature) {
+        if (basin) show(e.lngLat, basin, [`${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`]);
+        return;
+      }
       if (feature.layer.id === auditLayer) {
         const index = Number(feature.properties.index);
         const item = auditPoints[index];
@@ -570,11 +620,12 @@ async function start() {
       const group = p.macro_basin || coverage;
       const basinName = group ? macro[group]?.[0] || "не определён" : "не определён";
       const lines = [
-        `Ранг: ${p.river_index ?? "нет"} · Бассейн: ${basinName}`,
+        `Ранг: ${p.river_index ?? "нет"}${context ? "" : " · Бассейн: " + basinName}`,
         `Слой: ${names[p.waterway] || p.waterway || "нет"} · OSM ID: ${p.osm_id || "нет"}`
       ];
       if (p.intermittent === "yes") lines.push("Пересыхающий водоток");
-      if (p.basin_id) lines.push(`Суббассейн: ${p.basin_id}`);
+      if (basin) lines.push(basin);
+      if (p.basin_id) lines.push(`${context ? "ID водосбора в расчёте" : "Суббассейн"}: ${p.basin_id}`);
       else if (coverage) lines.push("Суббассейн: не вычислялся в этом выпуске");
       if (p.isolated === 1) lines.push("На обоих концах нет стыков в этом расчёте.");
       if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);

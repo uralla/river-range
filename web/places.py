@@ -47,8 +47,8 @@ def rows(path, country):
             yield raw.decode("utf-8").rstrip("\r\n").split("\t")
 
 
-def settlements(path, country):
-    w, s, e, n = BOUNDS
+def settlements(path, country, bounds=BOUNDS):
+    w, s, e, n = bounds
     for p in rows(path, country):
         if len(p) < 19 or p[6] != "P" or p[7] not in CODES:
             continue
@@ -84,12 +84,12 @@ def tier(pop, code):
     return "village", 11 if pop >= 100 else 12
 
 
-def load(cache, refresh):
+def load(cache, refresh, *, bounds=BOUNDS, countries=COUNTRIES):
     result = []
-    for country in COUNTRIES:
-        places = list(settlements(archive(cache, country, refresh=refresh), country))
+    for country in countries:
+        places = list(settlements(archive(cache, country, refresh=refresh), country, bounds))
         if not places:
-            raise ValueError(f"Нет населённых пунктов в области пилота: {country}")
+            raise ValueError(f"Нет населённых пунктов в выбранной области: {country}")
         names = russian_names(archive(cache, country, names=True, refresh=refresh),
                               country, {p[0] for p in places})
         for i, source_name, lon, lat, pop, code in places:

@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Add diagnostic basin and settlement tiles to an existing rank comparison."""
+import argparse
+import fcntl
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import zipfile
+
+from osgeo import gdal, ogr, osr
+from places import load
+from publish_viewer import FILES, stage_viewer
+
+MAXZOOM = 8
+MINZOOM = 5
+BOUNDS = (-180, 41, 180, 82)
+LAYERS = {"macro": 5, "sub": 6}
+PLACE_ZOOMS = (5, 6, 8, 10, 11, 12)
+
+
+def projection():
+    wgs = osr.SpatialReference()
+    wgs.ImportFromEPSG(4326)
+    wgs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    return wgs
+
+
+def add_basins(db, macro, sub):
+    for mode, paths in (("macro", [macro]), ("sub", sub)):
+        dest = db.CreateLayer(mode, projection(), ogr.wkbMultiPolygon)
+        dest.CreateField(ogr.FieldDefn("id", ogr.OFTString))
+        dest.CreateField(ogr.FieldDefn("tone", ogr.OFTInteger))
+        seen = set()
+        dest.StartTransaction()
+        for path in paths:
+            src = ogr.Open(str(path))
+            if src is None or src.GetLayerCount() != 1:
+                raise ValueError(f"Нужен однослойный файл водосборов: {path}")
+            layer = src.GetLayer()
+            srs = layer.GetSpatialRef()
+            if srs:
+                srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+            if not srs or not srs.IsSame(projection()) or layer.FindFieldIndex("HYBAS_ID", 1) < 0:
+                raise ValueError(f"Нужны HYBAS_ID и EPSG:4326: {path}")
+            layer.SetSpatialFilterRect(*BOUNDS)
+            for record in layer:
+                ident = int(record["HYBAS_ID"])
+                if ident in seen:
+                    raise ValueError(f"Повтор HYBAS_ID {ident}: {path}")
+                shape = record.GetGeometryRef()
+                if shape is None or shape.IsEmpty():
+                    continue
+                if ogr.GT_Flatten(shape.GetGeometryType()) not in (ogr.wkbPolygon, ogr.wkbMultiPolygon):
+                    raise ValueError(f"Ожидался полигон: {path}, {ident}")
+                feature = ogr.Feature(dest.GetLayerDefn())
+                feature["id"] = str(ident)
+                feature["tone"] = (ident ^ (ident >> 9) ^ (ident >> 17)) % 8
+                feature.SetGeometry(ogr.ForceToMultiPolygon(shape.Clone()))
+                dest.CreateFeature(feature)
+                seen.add(ident)
+        dest.CommitTransaction()
+        if not seen:
+            raise ValueError(f"Нет границ для слоя {mode}")
+        print(f"{mode}: {len(seen)} бассейнов", flush=True)
+
+
+def add_places(db, places):
+    if not places:
+        raise ValueError("Нет населённых пунктов")
+    layers = {}
+    for zoom in PLACE_ZOOMS:
+        layer = db.CreateLayer(f"p{zoom}", projection(), ogr.wkbPoint)
+        for key, kind in (("name", ogr.OFTString), ("size", ogr.OFTString), ("priority", ogr.OFTInteger)):
+            layer.CreateField(ogr.FieldDefn(key, kind))
+        layers[zoom] = layer
+    db.StartTransaction()
+    counts = dict.fromkeys(PLACE_ZOOMS, 0)
+    for name, lon, lat, size, zoom, pop in places:
+        layer = layers[zoom]
+        item = ogr.Feature(layer.GetLayerDefn())
+        point = ogr.Geometry(ogr.wkbPoint)
+        point.AddPoint_2D(lon, lat)
+        item.SetGeometry(point)
+        item["name"], item["size"], item["priority"] = name, size, zoom * 10_000_000 - pop
+        layer.CreateFeature(item)
+        counts[zoom] += 1
+    db.CommitTransaction()
+    return [zoom for zoom, count in counts.items() if count]
+
+
+def publish(root, macro, sub, cache):
+    gdal.UseExceptions()
+    ogr.UseExceptions()
+    osr.UseExceptions()
+    root = root.resolve(strict=True)
+    with (root.parent / (root.name + ".build.lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        current = json.loads((root / "current.json").read_text())
+        if current.get("audit_kind") != "rank-comparison" or not (root / "assets/maplibre-gl.js").is_file():
+            raise ValueError("Укажите каталог уже открывающейся карты сверки, не главную карту.")
+        with tempfile.TemporaryDirectory(prefix=".qa-context-", dir=root.parent) as tmp:
+            stage = Path(tmp)
+            data = stage / "context.gpkg"
+            db = ogr.GetDriverByName("GPKG").CreateDataSource(str(data))
+            try:
+                print("Подготавливаю границы из обоих расчётов…", flush=True)
+                add_basins(db, macro, sub)
+                print("Подготавливаю населённые пункты GeoNames…", flush=True)
+                cache.mkdir(parents=True, exist_ok=True)
+                places = load(cache, False, bounds=BOUNDS, countries=("RU", "KZ"))
+                zooms = add_places(db, places)
+            finally:
+                db = None
+            print(f"Ориентиров: {len(places)}. Строю только тайлы границ и городов…", flush=True)
+            tiles = stage / "tiles"
+            config = {name: {"minzoom": zoom} for name, zoom in LAYERS.items()}
+            config.update({f"p{zoom}": {"minzoom": min(zoom, MAXZOOM)} for zoom in zooms})
+            subprocess.run(["ogr2ogr", "-f", "MVT", str(tiles), str(data), *config,
+                            "-spat", *map(str, BOUNDS), "-dsco", "FORMAT=DIRECTORY",
+                            "-dsco", "TILE_EXTENSION=mvt", "-dsco", "COMPRESS=NO",
+                            "-dsco", f"MINZOOM={MINZOOM}", "-dsco", f"MAXZOOM={MAXZOOM}",
+                            "-dsco", "SIMPLIFICATION=1", "-dsco", "SIMPLIFICATION_MAX_ZOOM=0",
+                            "-dsco", "MAX_SIZE=2097152", "-dsco", "MAX_FEATURES=200000",
+                            "-dsco", "CONF=" + json.dumps(config)], check=True)
+            meta = json.loads((tiles / "metadata.json").read_text())
+            available = {x["id"] for x in json.loads(meta["json"])["vector_layers"]}
+            if set(config) - available or not next(tiles.glob(f"{MAXZOOM}/*/*.mvt"), None):
+                raise ValueError("В тайлах отсутствует один из слоёв контекста.")
+            release = "ctx-" + stage.name.rsplit("-", 1)[1].lower().replace("_", "x")
+            versioned = root / release
+            (tiles / "metadata.json").unlink()  # No local paths in the HTTP output.
+            stage_viewer(stage)
+            manifest = stage / "qa-context.json"
+            manifest.write_text(json.dumps({"release": release, "maxzoom": MAXZOOM, "placeZooms": zooms}) + "\n")
+            tiles.rename(versioned)
+            for name in (*FILES[:-1], manifest.name, FILES[-1]):
+                (stage / name).replace(root / name)
+    print("Границы и населённые пункты опубликованы. Речные тайлы не менялись.", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--macro", type=Path, required=True)
+    parser.add_argument("--sub", type=Path, nargs="+", required=True)
+    parser.add_argument("--places-cache", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        publish(args.root, args.macro, args.sub, args.places_cache)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+        parser.exit(1, f"Слои карты не опубликованы: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
