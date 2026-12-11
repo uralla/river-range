@@ -208,14 +208,19 @@ function validContext(data) {
     data.placeZooms.every(z => [5,6,7,8,9,10,11,12].includes(z)) &&
     new Set(data.placeZooms).size === data.placeZooms.length;
 }
-function addContextBasin(mode, before) {
+function addContextBasin(mode, before, context) {
+  const palette = context.subbasinPalette;
+  const contrast = mode === "sub" && Array.isArray(palette) && palette.length > 1 && palette.length <= 16 &&
+    palette.every(c => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)) &&
+    Number.isFinite(context.subbasinOpacity) && context.subbasinOpacity > 0 && context.subbasinOpacity <= 1;
+  const colors = contrast ? palette : contextColors;
   const [id] = basinModeLayers[mode];
   if (map.getLayer(id)) return;
   map.addLayer({id, type:"fill", source:contextSource, "source-layer":mode,
     minzoom:mode === "macro" ? 5 : 6,
-    paint:{"fill-color":["match",["get","tone"], ...contextColors.flatMap((c,i) => [i,c]), "#92b9ad"],
+    paint:{"fill-color":["match",["get","tone"], ...colors.flatMap((c,i) => [i,c]), "#92b9ad"],
       "fill-outline-color":mode === "macro" ? "#527e70" : "#6f7d8b",
-      "fill-opacity":mode === "macro" ? .40 : .34}}, before);
+      "fill-opacity":mode === "macro" ? .40 : (contrast ? context.subbasinOpacity : .34)}}, before);
 }
 const basinModeLayers = {
   macro:["basin-macro-fill"],
@@ -503,7 +508,7 @@ async function start() {
       selectBasins.value = options[mode] && !options[mode].disabled ? mode : "none";
       const chosen = selectBasins.value;
       if (chosen !== "none") {
-        if (context) addContextBasin(chosen, ids[0]);
+        if (context) addContextBasin(chosen, ids[0], context);
         else if (basinOverlay) addBasinOverlay(basinOverlay, chosen, ids[0]);
       }
       for (const id of ids) map.setPaintProperty(id, "line-color",
