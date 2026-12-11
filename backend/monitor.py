@@ -133,30 +133,66 @@ def last_outcome(lines):
     return None
 
 
-def view(work, unit, seen=None):
-    seen = set() if seen is None else seen
-    output = [f"River Range • {datetime.now().astimezone():%H:%M:%S}    Ctrl+C — выход", "",
-              "СЛУЖБЫ / РАСЧЁТЫ"]
-    scope = [] if unit in SYSTEM_UNITS else ["--user"]
-    unit_args = ["systemctl", *scope, "show", unit, *[f"--property={k}" for k in
-                 ("ActiveState","SubState","Result","MainPID","CPUUsageNSec","MemoryCurrent")]]
-    out, err = command(*unit_args)
-    fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
-    proc_row = len(output)
-    output.append("")
-    if not fields and err:
-        output.append("  " + err)
-    journal, journal_err = command("journalctl", *scope, "-u", unit, "-n", "100", "--no-pager", "-o", "cat")
+PROPERTIES = ("Id", "ActiveState", "SubState", "Result", "MainPID", "CPUUsageNSec",
+              "MemoryCurrent", "InvocationID")
+LIVE_STATES = {"active", "activating", "reloading", "deactivating"}
+
+
+def unit_snapshot(names, scope):
+    out, err = command("systemctl", *scope, "show", *[f"--property={k}" for k in PROPERTIES], *names)
+    snapshot = {}
+    for section in re.split(r"\n\s*\n", out):
+        fields = dict(line.split("=", 1) for line in section.splitlines() if "=" in line)
+        if "Id" in fields:
+            snapshot[fields["Id"]] = fields
+    return snapshot, err
+
+
+def unit_journal(name, fields):
+    scope = [] if name in SYSTEM_UNITS else ["--user"]
+    current = fields.get("ActiveState") in LIVE_STATES
+    invocation = fields.get("InvocationID", "")
+    if current and not (re.fullmatch(r"[a-fA-F0-9]{32}", invocation) and int(invocation, 16)):
+        return [], "Журнал текущего запуска пока недоступен"
+    matches = [f"_SYSTEMD_INVOCATION_ID={invocation}"] if current else []
+    journal, err = command("journalctl", *scope, "-u", name, "-n", "100", "--no-pager", "-o", "cat", *matches)
     lines = journal.splitlines()
-    if lines or fields.get("ActiveState") in {"active", "activating", "failed"}:
-        seen.add(unit)
-    state = fields.get("ActiveState")
-    marker = process_marker(state, fields.get("Result"), unit in seen, last_outcome(lines))
-    status = {">":"работает", "*":"сбой", "✓":"завершено без ошибки",
-              "!":"остановлен", "·":"нет данных" if not state else "не запущен"}[marker]
-    output[proc_row] = (f"  {marker} {unit}: {state or '?'}/{fields.get('SubState','?')}"
-                        f"  PID {fields.get('MainPID','—')}  память {human(fields.get('MemoryCurrent'))}"
-                        f"  CPU {cpu(fields.get('CPUUsageNSec'))}  {status}")
+    if not current:
+        # Keep the last execution only, including its failure/success footer.
+        for i in range(len(lines) - 1, -1, -1):
+            if re.match(r"^(?:Starting|Started) ", lines[i]):
+                lines = lines[i:]
+                break
+    return lines, err
+
+
+def view(work, unit, seen=None):
+    output = [f"River Range • {datetime.now().astimezone():%H:%M:%S}    Ctrl+C — выход", "",
+              "СЛУЖБЫ / РАСЧЁТЫ · память всей службы"]
+    users, user_err = unit_snapshot(UNITS, ["--user"])
+    systems, system_err = unit_snapshot(SYSTEM_UNITS, []) if unit in SYSTEM_UNITS else ({}, "")
+    snapshot = {**users, **systems}
+    lines, journal_err = unit_journal(unit, snapshot.get(unit, {}))
+    for name in (*UNITS, *((unit,) if unit in SYSTEM_UNITS else ())):
+        fields = snapshot.get(name, {})
+        state = fields.get("ActiveState")
+        if name == unit:
+            history = lines
+        elif state in LIVE_STATES or state == "failed" or not fields:
+            history = []
+        else:
+            history, _ = unit_journal(name, fields)
+        marker = process_marker(state, fields.get("Result"), bool(history), last_outcome(history))
+        status = {">":"работает", "*":"сбой", "✓":"завершено без ошибки",
+                  "!":"остановлен", "·":"нет данных" if not state else "не запущен"}[marker]
+        selected = " [журнал]" if name == unit else ""
+        output.append(f"  {marker} {name}: {state or '?'}/{fields.get('SubState','?')}"
+                      f"  PID {fields.get('MainPID','—')}  память {human(fields.get('MemoryCurrent'))}"
+                      f"  CPU {cpu(fields.get('CPUUsageNSec'))}  {status}{selected}")
+    if not users and user_err:
+        output.append("  " + user_err)
+    if unit in SYSTEM_UNITS and not systems and system_err:
+        output.append("  " + system_err)
     phases = [line for line in lines if re.match(r"\[\d+/\d+\]", line)]
     if phases:
         output.append("  Последний этап: " + phases[-1])
@@ -167,16 +203,6 @@ def view(work, unit, seen=None):
               and not line.startswith("subprocess.CalledProcessError:")]
     if causes:
         output.append("  Последняя ошибка в журнале: " + causes[-1])
-    other_units = [name for name in UNITS if name != unit]
-    states, _ = command("systemctl", "--user", "show", "--property=Id", "--property=ActiveState", "--property=Result", *other_units)
-    for section in states.split("\n\n"):
-        block = dict(line.split("=",1) for line in section.splitlines() if "=" in line)
-        if "Id" in block:
-            name, state = block["Id"], block.get("ActiveState", "—")
-            if state in {"active", "activating", "failed"}:
-                seen.add(name)
-            marker = process_marker(state, block.get("Result"), name in seen)
-            output.append(f"  {marker} {name}: {state}")
     output += queue_rows(work)
     output += ["", "КАРТА / ТАЙЛЫ"]
     for folder, info, live in records(work):
