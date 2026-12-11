@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ "${1:-}" == monitor ]]; then
+  shift
+  exec /usr/bin/python3 -u "$repo/backend/monitor.py" "$@"
+fi
 exec /usr/bin/python3 -u "$repo/backend/manager.py" "$@"
