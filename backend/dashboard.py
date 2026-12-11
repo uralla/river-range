@@ -61,20 +61,24 @@ def options(page, previews):
     return MAIN if page == "main" else SERVER
 
 
-def pack(entries, width):
+def pack(entries, width, selected=None):
     """Fit multiple numbered items on each line without truncating normal terminals."""
-    rows, line = [], ""
+    rows, line, hits, used = [], "", [], 0
     for key, (title, _) in entries.items():
-        cell = f"{key}. {title}"
-        merged = line + "  ·  " + cell if line else cell
-        if line and len(merged) >= width:
+        label = f"{key}. {title}"
+        cell = f"\033[7m{label}\033[0m" if key == selected else label
+        if line and used + 5 + len(label) >= width:
             rows.append(line)
-            line = cell
-        else:
-            line = merged
+            line, used = "", 0
+        if line:
+            line += "  ·  "
+            used += 5
+        hits.append((len(rows), used, used+len(label), key))
+        line += cell
+        used += len(label)
     if line:
         rows.append(line)
-    return rows
+    return rows, hits
 
 
 def palette():
@@ -102,7 +106,7 @@ def line(screen, y, color_text, width, colors, attr=0):
     x = 0
     for part in ANSI.split(color_text):
         if part.startswith("\033["):
-            attr = colors.get(part, 0)
+            attr = curses.A_REVERSE if part == "\033[7m" else colors.get(part, 0)
             continue
         if not part or x >= width-1:
             continue
@@ -141,6 +145,11 @@ def dashboard(screen, config, work, unit):
     curses.cbreak()
     screen.keypad(True)
     screen.timeout(125)
+    curses.set_escdelay(40)
+    try:
+        curses.mousemask(curses.BUTTON1_CLICKED)
+    except curses.error:
+        pass
     try:
         curses.curs_set(0)
     except curses.error:
@@ -149,25 +158,35 @@ def dashboard(screen, config, work, unit):
     live = Live(work, unit)
     live.thread.start()
     page, typed, note, previews, scroll = "main", "", "", [], 0
+    selected = None
     try:
         while True:
             size, width = screen.getmaxyx()
             screen.erase()
+            clicks = []
+            entries = options(page, previews)
+            if not config.is_file():
+                entries = {"7": ("Настроить окружение", ("install",))}
+            keys = list(entries)
+            if selected not in keys:
+                selected = keys[0] if keys else None
             if size < 18 or width < 60:
                 notice = "Увеличьте окно терминала (60×18). Q — выход."
                 line(screen, 0, notice, width, colors)
             else:
-                entries = options(page, previews)
-                if not config.is_file():
-                    entries = {"7": ("Настроить окружение", ("install",))}
-                list_rows = pack(entries, width)
+                focus = typed if typed in entries else selected
+                list_rows, hits = pack(entries, width, focus)
                 nav = "Q или 0 — выход" if page == "main" else "0 — назад, Q — выход"
                 heading = {"main":"МЕНЮ", "server":"СЕРВЕР ОБРАБОТКИ И ТАЙЛОВ", "previews":"ВЫБОР КАРТЫ"}[page]
-                bar = [f"{heading}  ·  ↑↓ журнал  ·  {nav}", *list_rows, note or " ", f"Номер → Enter: {typed}"]
+                hint = note or ("Нет конфигурации. Пункт 7 настраивает окружение." if not config.is_file() else " ")
+                bar = [f"{heading}  ·  ↑↓ выбор  ·  PgUp/PgDn журнал", *list_rows, hint,
+                       f"Enter — открыть  ·  {nav}  ·  Номер: {typed}"]
                 cap = max(3, size - 5)
                 if len(bar) > cap:
                     bar = bar[:cap-2] + bar[-2:]
                 split = max(1, size-len(bar))
+                clicks = [(split+1+i, x, end, choice) for i,x,end,choice in hits
+                          if i < len(bar)-3]
                 rows = live.rows
                 line(screen, 0, "RIVER RANGE  ·  ЖИВОЙ МОНИТОР", width, colors, curses.A_BOLD)
                 slots = split-1
@@ -190,10 +209,24 @@ def dashboard(screen, config, work, unit):
             key = screen.getch()
             if key in (ord("q"),ord("Q")):
                 return
-            if key == curses.KEY_UP:
-                scroll = min(max(0,len(live.rows)-1), scroll+1)
-            elif key == curses.KEY_DOWN:
-                scroll = max(0,scroll-1)
+            if key == curses.KEY_MOUSE:
+                try:
+                    _, x, y, _, event = curses.getmouse()
+                    if event & curses.BUTTON1_CLICKED:
+                        for row, start, end, choice in clicks:
+                            if y == row and start <= x < end:
+                                selected, typed = choice, ""
+                                break
+                except curses.error:
+                    pass
+            elif keys and key in (curses.KEY_UP,curses.KEY_DOWN,curses.KEY_LEFT,curses.KEY_RIGHT,9):
+                step = -1 if key in (curses.KEY_UP,curses.KEY_LEFT) else 1
+                selected = keys[(keys.index(selected) + step) % len(keys)]
+                typed = ""
+            elif key == curses.KEY_PPAGE:
+                scroll = min(max(0,len(live.rows)-1), scroll+4)
+            elif key == curses.KEY_NPAGE:
+                scroll = max(0,scroll-4)
             elif key == 27:
                 typed = ""
             elif key in (curses.KEY_BACKSPACE, 127, 8):
@@ -201,11 +234,12 @@ def dashboard(screen, config, work, unit):
             elif ord("0") <= key <= ord("9") and len(typed) < 2:
                 typed += chr(key)
             elif key in (10,13,curses.KEY_ENTER):
-                choice, typed = typed, ""
+                choice, typed = typed or selected, ""
                 if choice == "0":
                     if page == "main":
                         return
                     page = "server" if page == "previews" else "main"
+                    selected = "2" if page == "server" else "11"
                     note = ""
                     continue
                 entries = options(page, previews) if config.is_file() else {"7": ("", ("install",))}
@@ -213,14 +247,14 @@ def dashboard(screen, config, work, unit):
                     note = "Выбери номер из меню."
                     continue
                 action = entries[choice][1]
-                note = ""
+                selected, note = choice, ""
                 if action == "server":
-                    page = "server"
+                    page, selected = "server", None
                 elif action == "previews":
                     try:
                         previews = tile_job_server.prepared_previews(manager.Manager(config))
                         if previews:
-                            page = "previews"
+                            page, selected = "previews", None
                         else:
                             note = "Нет готовых карт. Подготовка: RR_PREVIEW_PREPARE_ONLY=1 bash deploy/preview-belaya-lazy.sh"
                     except (OSError, ValueError, RuntimeError) as err:
