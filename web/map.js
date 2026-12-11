@@ -346,7 +346,7 @@ async function start() {
   current = release === latest.release ? latest : await json(`river-tiles/${release}/manifest.json`);
   if (current.release !== release) throw new Error("Некорректный манифест выпуска");
   showAudit ||= current.audit_kind === "rank-comparison";
-  const context = (current.audit_kind === "rank-comparison" || (current.progressive_ranks && latest.audit_kind === "rank-comparison")) ?
+  const context = (current.audit_kind === "rank-comparison" || ((current.progressive_ranks || current.basin_clip) && latest.audit_kind === "rank-comparison")) ?
     await fetch(absolute("qa-context.json"), {cache:"no-cache", signal:AbortSignal.timeout(3500)})
       .then(r => r.ok ? r.json() : null).then(d => validContext(d) ? d : null).catch(() => null) : null;
   const version = $("osm-version");

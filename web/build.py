@@ -160,7 +160,27 @@ def build(args):
     if args.bbox:
         reverse = osr.CoordinateTransformation(wgs, srs)
         layer.SetSpatialFilterRect(*reverse.TransformBounds(*args.bbox, 21))
-    extent = layer.GetExtent()
+    clip = None
+    if args.clip_basin:
+        mask = ogr.Open(str(args.clip_basin), 0)
+        if mask is None or mask.GetLayerCount() != 1:
+            raise ValueError("Нужен GeoPackage с одной границей бассейна")
+        mask_layer = mask.GetLayer()
+        mask_srs = mask_layer.GetSpatialRef()
+        if mask_layer.GetFeatureCount() != 1 or mask_srs is None:
+            raise ValueError("Нужен один полигон бассейна с системой координат")
+        mask_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        feature = mask_layer.GetNextFeature()
+        shape = feature.GetGeometryRef()
+        if shape is None or shape.IsEmpty() or ogr.GT_Flatten(shape.GetGeometryType()) not in (ogr.wkbPolygon, ogr.wkbMultiPolygon):
+            raise ValueError("Нужна непустая полигональная граница бассейна")
+        clip = shape.Clone()
+        clip.Transform(osr.CoordinateTransformation(mask_srs, srs))
+        if not clip.IsValid():
+            raise ValueError("Некорректная геометрия границы бассейна")
+        w, e, s, n = clip.GetEnvelope()
+        layer.SetSpatialFilterRect(w, s, e, n)
+    extent = clip.GetEnvelope() if clip is not None else layer.GetExtent()
     extent = osr.CoordinateTransformation(srs, wgs).TransformBounds(
         extent[0], extent[2], extent[1], extent[3], 21)
     bounds = args.bbox or list(extent)
@@ -227,6 +247,24 @@ def build(args):
         ds.StartTransaction()
         if full:
             print("Готовлю слои тайлов из GeoPackage…", flush=True)
+        def display_shape(geometry):
+            if clip is None or clip.Contains(geometry):
+                return geometry
+            result = geometry.Intersection(clip)
+            parts = ogr.Geometry(ogr.wkbMultiLineString)
+
+            def collect(g):
+                kind = ogr.GT_Flatten(g.GetGeometryType())
+                if kind == ogr.wkbLineString and not g.IsEmpty():
+                    parts.AddGeometry(g)
+                elif kind in (ogr.wkbMultiLineString, ogr.wkbGeometryCollection):
+                    for child in g:
+                        collect(child)
+
+            if result is not None:
+                collect(result)
+            return parts
+
         for index, row in enumerate(layer, 1):
             if full and index % 100000 == 0:
                 print(f"Обработано линий: {index}", flush=True)
@@ -235,6 +273,8 @@ def build(args):
                 continue
             if ogr.GT_Flatten(geom.GetGeometryType()) not in (ogr.wkbLineString, ogr.wkbMultiLineString):
                 raise ValueError("Ожидалась линейная геометрия; проверьте слой.")
+            if clip is not None and not clip.Intersects(geom):
+                continue
             # Zoom must not change in the middle of a mapped river when the
             # computed rank changes. Rank is a visual width, not a visibility gate.
             waterway = row["waterway"]
@@ -270,14 +310,20 @@ def build(args):
                 for geometry, new_rank, length, end in parts:
                     # FIDs in the output must be separate, even when the way ID is shared.
                     f.SetFID(-1)
-                    f.SetGeometry(geometry)
+                    shown = display_shape(geometry)
+                    if shown.IsEmpty():
+                        continue
+                    f.SetGeometry(shown)
                     f.SetField("river_index", float(new_rank))
                     f.SetField("length_m", float(length))
                     f.SetField("upstream_unique_km", float(end/1000))
                     dst.CreateFeature(f)
                     totals[tier] += 1
             else:
-                f.SetGeometry(geom)
+                shown = display_shape(geom)
+                if shown.IsEmpty():
+                    continue
+                f.SetGeometry(shown)
                 dst.CreateFeature(f)
                 totals[tier] += 1
         ds.CommitTransaction()
@@ -301,6 +347,8 @@ def build(args):
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
                 "features": totals, "hasBasin": has_basin, "macroBasins": sorted(used_groups)}
+        if clip is not None:
+            meta["basin_clip"] = True
         if progressive:
             meta["progressive_ranks"] = counts
         if osm_snapshot is not None:
@@ -361,11 +409,14 @@ def main():
     parser.add_argument("--full-network", action="store_true", help="Отчёт о прогрессе и лимит 2 МиБ на тайл")
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),
                         help="Отбор линий по WGS84; целые пересекающие линии сохраняются")
+    parser.add_argument("--clip-basin", type=Path, help="Обрезать отображение по полигону водосбора, не меняя расчёт")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.release):
         parser.error("Неподходящий идентификатор выпуска")
-    if args.progressive_ranks and (not args.bbox or not args.no_activate):
-        parser.error("--progressive-ranks требует --bbox и --no-activate; полный выпуск не меняется.")
+    if args.clip_basin and (args.bbox or args.full_network or not args.no_activate):
+        parser.error("--clip-basin требует --no-activate и несовместим с --bbox/--full-network.")
+    if args.progressive_ranks and ((not args.bbox and not args.clip_basin) or not args.no_activate):
+        parser.error("--progressive-ranks требует --bbox или --clip-basin, а также --no-activate.")
     if args.full_network and args.bbox:
         parser.error("--full-network несовместим с --bbox")
     if args.scale_audit and not args.no_activate:
