@@ -76,12 +76,12 @@ def tier(pop, code):
     if pop >= 250_000:
         return "major", 5
     if pop >= 100_000 or code in {"PPLA", "PPLC"}:
-        return "major", 6
+        return "major", 5
     if pop >= 8_000 or (code == "PPLA2" and pop >= 5_000):
-        return "town", 8
+        return "town", 7
     if pop >= 1_000:
-        return "village", 10
-    return "village", 11 if pop >= 100 else 12
+        return "village", 8
+    return "village", 9 if pop >= 100 else 10
 
 
 def load(cache, refresh, *, bounds=BOUNDS, countries=COUNTRIES):
