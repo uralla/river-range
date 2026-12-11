@@ -416,7 +416,7 @@ async function start() {
   map = new maplibregl.Map({
     transformRequest: (url, kind) => {
       if (kind === "Tile" && /\/river-tiles\/[a-z0-9-]+\/5\/\d+\/\d+\.mvt$/.test(url)) {
-        return {url: url + "?v=z5-precision-2"};
+        return {url: url + "?v=z5-primary-3"};
       }
       return {url};
     },
