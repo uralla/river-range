@@ -21,6 +21,7 @@ from osgeo import ogr, osr
 
 from scale_sample import sample
 from isolation import isolated_segments
+from overview import overview_options, verify as verify_overview
 from progressive_rank import EPS, spans, split_line
 
 HERE = Path(__file__).resolve().parent
@@ -347,7 +348,9 @@ def build(args):
                         "-dsco", f"MAXZOOM={5 if detail_db else args.maxzoom}", "-dsco", "SIMPLIFICATION=1",
                         "-dsco", "SIMPLIFICATION_MAX_ZOOM=0", "-dsco",
                         "CONF=" + json.dumps({n: LAYERS[n] for n in static}),
-                        *(["-dsco", "MAX_SIZE=2097152"] if full else [])], check=True)
+                        *(overview_options() if detail_db else (["-dsco", "MAX_SIZE=2097152"] if full else []))], check=True)
+        if detail_db:
+            verify_overview(tiles)
         if not any(tiles.glob("*/*/*.mvt")):
             raise ValueError("GDAL не создал ни одного тайла")
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
