@@ -81,12 +81,14 @@ def rank_comparison_points(audit):
             "incoming": [a], "outgoing": b, "basin_scale_check": status,
             "coarse_upstream": edge(p, "coarse_upstream", osm),
             "coarse_downstream": edge(p, "coarse_downstream", osm)}})
-    result.sort(key=lambda f: f["properties"]["basin_scale_check"] == "continuous_in_coarse")
+    priority = {"review_coarse_not_joined": 0, "review_cycle_or_braid": 2, "continuous_in_coarse": 3}
+    result.sort(key=lambda f: priority.get(f["properties"]["basin_scale_check"], 1))
     return {"type": "FeatureCollection", "features": result}
 
 
 def build(args):
     osm_snapshot = for_build(args.gpkg, getattr(args, "osm_snapshot_timestamp", None))
+    full = getattr(args, "full_network", False)
     ogr.UseExceptions()
     source = ogr.Open(str(args.gpkg), 0)
     if source is None:
@@ -104,6 +106,8 @@ def build(args):
     wgs = osr.SpatialReference()
     wgs.ImportFromEPSG(4326)
     wgs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    if full:
+        print("Проверяю изолированные сегменты полного слоя…", flush=True)
     isolated = isolated_segments(layer, fields)
     if args.bbox:
         reverse = osr.CoordinateTransformation(wgs, srs)
@@ -172,7 +176,11 @@ def build(args):
         has_basin = False
         isolated_visible = 0
         ds.StartTransaction()
-        for row in layer:
+        if full:
+            print("Готовлю слои тайлов из GeoPackage…", flush=True)
+        for index, row in enumerate(layer, 1):
+            if full and index % 100000 == 0:
+                print(f"Обработано линий: {index}", flush=True)
             geom = row.GetGeometryRef()
             if geom is None or geom.IsEmpty():
                 continue
@@ -212,12 +220,15 @@ def build(args):
         if not active:
             raise ValueError("В выбранной области нет линий подходящего ранга")
         tiles = temp / "tiles"
+        if full:
+            print(f"Строю векторные тайлы до z{args.maxzoom}…", flush=True)
         subprocess.run(["ogr2ogr", "-f", "MVT", str(tiles), str(intermediate), *active,
                         "-dsco", "FORMAT=DIRECTORY", "-dsco", "TILE_EXTENSION=mvt",
                         "-dsco", "COMPRESS=NO", "-dsco", "MINZOOM=5",
                         "-dsco", f"MAXZOOM={args.maxzoom}", "-dsco", "SIMPLIFICATION=1",
                         "-dsco", "SIMPLIFICATION_MAX_ZOOM=0", "-dsco",
-                        "CONF=" + json.dumps({n: LAYERS[n] for n in active})], check=True)
+                        "CONF=" + json.dumps({n: LAYERS[n] for n in active}),
+                        *(["-dsco", "MAX_SIZE=2097152"] if full else [])], check=True)
         if not any(tiles.glob("*/*/*.mvt")):
             raise ValueError("GDAL не создал ни одного тайла")
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
@@ -277,11 +288,14 @@ def main():
     audit_args.add_argument("--rank-comparison", type=Path, help="Отчёт compare_rank_passes.py")
     parser.add_argument("--no-activate", action="store_true", help="Не менять активный выпуск")
     parser.add_argument("--maxzoom", type=int, choices=range(11, 15), default=13)
+    parser.add_argument("--full-network", action="store_true", help="Отчёт о прогрессе и лимит 2 МиБ на тайл")
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),
                         help="Отбор линий по WGS84; целые пересекающие линии сохраняются")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.release):
         parser.error("Неподходящий идентификатор выпуска")
+    if args.full_network and args.bbox:
+        parser.error("--full-network несовместим с --bbox")
     if args.scale_audit and not args.no_activate:
         parser.error("--scale-audit публикуется только как отдельный выпуск: нужен --no-activate")
     if args.bbox:

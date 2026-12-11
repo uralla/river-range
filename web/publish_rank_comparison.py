@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish two small, separate QA layers around a completed national comparison."""
+"""Publish a separate map for a completed national rank comparison."""
 import argparse
 import fcntl
 import json
@@ -114,7 +114,7 @@ def crop(source, target, boxes):
         print(f"Пропущено линий с пересечением антимеридиана: {skipped_wrap}", flush=True)
 
 
-def publish(run, root, slug):
+def publish(run, root, slug, full=False):
     ogr.UseExceptions()
     report = run / "compare.geojson"
     if report.stat().st_size > 16 * 1024 * 1024:
@@ -134,13 +134,19 @@ def publish(run, root, slug):
             if cache.is_dir():
                 (work / "map-cache").symlink_to(cache.resolve(), target_is_directory=True)
             served = work / "public"
-            for step in ("fine", "coarse"):
-                clip = work / f"{step}.gpkg"
-                print(f"Подготавливаю слой: {step}", flush=True)
-                crop(run / step / RANKED, clip, boxes)
-                subprocess.run([sys.executable, "-u", str(HERE / "build.py"), str(clip),
+            for step in (("coarse",) if full else ("fine", "coarse")):
+                ranked = run / step / RANKED
+                if full:
+                    print("Строю карту всего покрытия крупного расчёта, без обрезки вокруг точек.", flush=True)
+                    source = ranked
+                else:
+                    source = work / f"{step}.gpkg"
+                    print(f"Подготавливаю слой: {step}", flush=True)
+                    crop(ranked, source, boxes)
+                subprocess.run([sys.executable, "-u", str(HERE / "build.py"), str(source),
                                 "--layer", LAYER, "--root", str(served), "--release", step,
-                                "--rank-comparison", str(report), "--maxzoom", "12"], check=True)
+                                "--rank-comparison", str(report), "--maxzoom", "12",
+                                *(["--full-network"] if full else [])], check=True)
             served.rename(destination)
     print(f"Карта сверки готова: /{slug}/", flush=True)
 
@@ -150,11 +156,12 @@ def main():
     parser.add_argument("run", type=Path)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--slug", required=True)
+    parser.add_argument("--full", action="store_true", help="Вся сеть крупного расчёта, без вырезок")
     args = parser.parse_args()
     if not re.fullmatch(r"qa-[a-z0-9][a-z0-9-]{0,50}", args.slug):
         parser.error("--slug должен начинаться с qa- и состоять из ASCII-букв, цифр и дефисов.")
     try:
-        publish(args.run.resolve(strict=True), args.root, args.slug)
+        publish(args.run.resolve(strict=True), args.root, args.slug, full=args.full)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
         parser.exit(1, f"Карта сверки не опубликована: {err}\n")
 
