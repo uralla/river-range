@@ -297,15 +297,15 @@ class Manager:
                 raise RuntimeError(f"Не найден рабочий файл Garmin: {state / name}")
         print(f"Блокировка Garmin: {state / 'pipeline.lock'}")
 
-    def launch(self, job, force):
+    def launch(self, job, force, *, wait=False):
         for name in all_legacy():
             if active(name, user=False):
-                raise RuntimeError(f"Уже работает {name}")
+                raise Deferred(f"Уже работает {name}")
         # A second check in worker closes the gap between this probe and systemd-run.
         with self.guard():
             pass
         subprocess.run(["systemd-run", "--user", f"--unit={unit(job)}",
-                        "--service-type=exec", "--collect", "-p", "Nice=15",
+                        "--service-type=exec", "--collect", *(["--wait"] if wait else []), "-p", "Nice=15",
                         "-p", "CPUQuota=150%" if job == "rivers" else "CPUQuota=50%",
                         "-p", "MemoryHigh=65%" if job == "rivers" else "MemoryHigh=600M",
                         "-p", "MemoryMax=80%" if job == "rivers" else "MemoryMax=1G",
@@ -556,6 +556,11 @@ def main():
         p.add_argument("--force", action="store_true", help="Перестроить даже готовый рельеф")
         if action == "worker":
             p.add_argument("--scheduled", action="store_true")
+    if __package__:
+        from . import tile_job_server
+    else:
+        import tile_job_server
+    tile_job_server.add_parser(sub)
     p = sub.add_parser("daemon")
     p.add_argument("operation", choices=("status","start","stop"))
     sub.add_parser("adopt-rivers").add_argument("folder", type=Path)
@@ -592,6 +597,8 @@ def main():
             if eligible:
                 with m.guard():
                     print("Реки и Garmin не заняты. Проверка не запускает сборку.")
+        elif action == "server":
+            tile_job_server.dispatch(m, args)
         elif action == "daemon":
             m.daemon(args.operation)
         elif action == "publish-relief":

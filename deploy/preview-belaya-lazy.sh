@@ -31,4 +31,8 @@ for path in qa-context.json "$ctx" relief-tiles.json relief-tiles; do
 done
 printf '\nБыло: http://%s:18770/?release=belaya-before&compare=belaya-before,belaya-gradual&basins=sub#12/54.417644/58.3837253\n' "$bind"
 printf 'Стало: http://%s:18770/?release=belaya-gradual&compare=belaya-before,belaya-gradual&basins=sub#12/54.417644/58.3837253\n\n' "$bind"
+if [[ "${RR_PREVIEW_PREPARE_ONLY:-0}" == 1 ]]; then
+  printf 'Для запуска через демон: ./rrctl server start --preview %q\n' "$run"
+  exit 0
+fi
 exec /usr/bin/python3 -u web/lazy_tiles.py --root "$root" --store "$run/index" --bind "$bind" --port 18770

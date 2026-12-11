@@ -32,6 +32,9 @@ class Tiles:
         self.cache = store / "cache"
         self.cache.mkdir(exist_ok=True, mode=0o700)
         self.workers = BoundedSemaphore(2)
+        self.stats_lock = Lock()
+        self.stats = dict(active=0, hit=0, miss=0, outside=0, failed=0)
+        self.active_tiles = set()
         self.locks = [Lock() for _ in range(128)]
         self.release = {}
         for db in store.glob("*.gpkg"):
@@ -43,7 +46,22 @@ class Tiles:
         if not self.release:
             raise ValueError("Нет готового индексированного выпуска")
 
+    def status(self):
+        with self.stats_lock:
+            return {"enabled": True, **self.stats, "building": sorted(self.active_tiles)}
+
     def get(self, release, z, x, y):
+        try:
+            data, label = self.get_cached(release, z, x, y)
+        except (OSError, subprocess.SubprocessError):
+            with self.stats_lock:
+                self.stats["failed"] += 1
+            raise
+        with self.stats_lock:
+            self.stats[label.lower()] += 1
+        return data, label
+
+    def get_cached(self, release, z, x, y):
         meta = self.release[release]
         coords = envelope(z, x, y)
         w, s, e, n = meta["bounds"]
@@ -60,6 +78,10 @@ class Tiles:
                 return target.read_bytes(), "HIT"
             if not self.workers.acquire(timeout=12):
                 raise TimeoutError("Очередь построения")
+            key = f"{release}/{z}/{x}/{y}"
+            with self.stats_lock:
+                self.stats["active"] += 1
+                self.active_tiles.add(key)
             try:
                 data = self.build(release, z, x, y, coords, meta["layers"])
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -73,6 +95,9 @@ class Tiles:
                         temp.unlink(missing_ok=True)
                 return data, "MISS"
             finally:
+                with self.stats_lock:
+                    self.stats["active"] -= 1
+                    self.active_tiles.discard(key)
                 self.workers.release()
         finally:
             lock.release()
