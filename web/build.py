@@ -350,8 +350,8 @@ def build(args):
                         "CONF=" + json.dumps({n: LAYERS[n] for n in static}),
                         *(overview_options() if detail_db else (["-dsco", "MAX_SIZE=2097152"] if full else []))], check=True)
         if detail_db:
-            verify_overview(tiles)
-        if not any(tiles.glob("*/*/*.mvt")):
+            verify_overview(tiles, intermediate)
+        elif not any(tiles.glob("*/*/*.mvt")):
             raise ValueError("GDAL не создал ни одного тайла")
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
