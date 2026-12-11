@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Read out the causes of high ranks around the Chapaevka/Volga floodplain."""
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import Path
+import sqlite3
 
 from osgeo import ogr, osr
 
@@ -55,7 +56,7 @@ def inspect(path):
         low, high, south, north = shape.GetEnvelope()
         name = (f["name"] or "").strip()
         row = dict(name=name or "Без названия", normalized=name.casefold(), osm=f["osm_id"],
-                   rank=int(f["river_index"]), raw=f["raw_index"], braid=f["braid_id"],
+                   fid=f.GetFID(), rank=int(f["river_index"]), raw=f["raw_index"], braid=f["braid_id"],
                    km=f["upstream_unique_km"], source=f["node_from"], target=f["node_to"],
                    status=f["rank_status"], lon=(low+high)*.5, lat=(south+north)*.5)
         rows.append(row)
@@ -104,13 +105,120 @@ def report(rows, incoming):
     print("Отсутствие прямого перехода не исключает связи через другие протоки.")
 
 
+def cycle_trace(edges, targets):
+    """Find a shortest upstream witness, not a reconstruction of actual flow."""
+    by_id, incoming, loop_out = {}, defaultdict(list), defaultdict(list)
+    for edge in edges:
+        fid, source, target, status, *_ = edge
+        by_id[fid] = edge
+        incoming[target].append(fid)
+        if status == "cycle_component":
+            loop_out[source].append(fid)
+    seeds = sorted(fid for fid in targets if fid in by_id)
+    queue = deque(seeds)
+    downstream = {fid: None for fid in seeds}
+    entry = None
+    while queue and entry is None:
+        fid = queue.popleft()
+        for candidate in incoming[by_id[fid][1]]:
+            if candidate in downstream:
+                continue
+            downstream[candidate] = fid
+            if by_id[candidate][3] == "cycle_component":
+                entry = candidate
+                break
+            queue.append(candidate)
+    if entry is None:
+        return [], []
+    path = []
+    cursor = entry
+    while cursor is not None:
+        path.append(by_id[cursor])
+        cursor = downstream[cursor]
+
+    # Reconstruct a real directed loop containing the identified edge.
+    _, source, target, *_ = by_id[entry]
+    loop_queue = deque([target])
+    parents = {target: None}
+    while loop_queue and source not in parents:
+        node = loop_queue.popleft()
+        for fid in loop_out[node]:
+            nxt = by_id[fid][2]
+            if nxt not in parents:
+                parents[nxt] = fid
+                loop_queue.append(nxt)
+    if source not in parents:
+        return path, []
+    back = []
+    node = source
+    while parents[node] is not None:
+        edge = by_id[parents[node]]
+        back.append(edge)
+        node = edge[1]
+    return path, [by_id[entry], *reversed(back)]
+
+
+def trace_report(path, rows):
+    targets = {row["fid"] for row in rows
+               if row["normalized"] == "чапаевка" and (row["raw"] or 0) >= 14
+               and row["status"] == "downstream_of_cycle"}
+    if not targets:
+        print("Нет высоких участков Чапаевки с флагом downstream_of_cycle.")
+        return
+    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        edges = db.execute("""SELECT fid,node_from,node_to,rank_status,osm_id,name,raw_index,
+                               river_index,braid_id FROM osm_segments WHERE waterway='river'
+                               AND rank_status IN ('cycle_component','downstream_of_cycle')
+                               AND node_from IS NOT NULL AND node_to IS NOT NULL
+                               ORDER BY fid""").fetchall()
+    connection, loop = cycle_trace(edges, targets)
+    print(f"Целей Чапаевки: {len(targets)} · отмеченных дуг в графе: {len(edges)}")
+    if not connection:
+        print("По отмеченным связям путь к циклу не найден. Причина высокого ранга не установлена.")
+        return
+    ds = ogr.Open(str(path), 0)
+    layer = ds.GetLayerByName("osm_segments")
+
+    def show(edge):
+        fid, _, _, status, way, name, raw, rank, group = edge
+        feature = layer.GetFeature(fid)
+        geometry = feature.GetGeometryRef() if feature is not None else None
+        where = ""
+        if geometry is not None and not geometry.IsEmpty():
+            lon, _, lat, _ = geometry.GetEnvelope()
+            # Coordinates lie on the geometry rather than at an arbitrary bbox corner.
+            first = geometry
+            while first.GetGeometryCount():
+                first = first.GetGeometryRef(0)
+            if first.GetPointCount():
+                lon, lat, *_ = first.GetPoint(0)
+            where = f" · https://www.openstreetmap.org/#map=14/{lat:.6f}/{lon:.6f}"
+        print(f"  {name or 'Без названия'} · https://www.openstreetmap.org/way/{way} "
+              f"· {raw}→{rank} · группа {group} · {status}{where}")
+
+    print(f"Кратчайший путь по узлам от компоненты цикла до Чапаевки: {len(connection)-1} переходов.")
+    for edge in (connection if len(connection) <= 4 else connection[:3]+connection[-1:]):
+        show(edge)
+    if loop:
+        print(f"Найден замкнутый направленный путь: {len(loop)} сегментов. Первые {min(len(loop),6)}:")
+        for edge in loop[:6]:
+            show(edge)
+    else:
+        print("Компонента отмечена как циклическая, замкнутый путь не восстановлен.")
+    print("Это свидетельство топологии расчёта, а не доказательство ошибочного направления или вклада стока.")
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ranked", type=Path)
+    parser.add_argument("--trace", action="store_true", help="Найти направленный цикл выше участка Чапаевки")
     try:
         args = parser.parse_args()
-        report(*inspect(args.ranked))
-    except (OSError, RuntimeError, ValueError) as err:
+        rows, incoming = inspect(args.ranked)
+        if args.trace:
+            trace_report(args.ranked, rows)
+        else:
+            report(rows, incoming)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as err:
         parser.exit(1, f"Сверка остановлена: {err}\n")
 
 
