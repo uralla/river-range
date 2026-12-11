@@ -111,6 +111,15 @@ async function json(path) {
   return response.json();
 }
 function message(text) { status.textContent = text; }
+// HydroBASINS terminal IDs do not carry human names. Name only verified basins.
+const basinNames = new Map([["2080068680", "Бассейн Волги"]]);
+
+function basinLabel(mode, id) {
+  id = String(id ?? "");
+  return {title: mode === "macro" ? basinNames.get(id) || "Крупный бассейн" : "Суббассейн",
+          id};
+}
+
 function pointDetails(title, lines) {
   const holder = document.createElement("div");
   const heading = document.createElement("strong");
@@ -591,7 +600,7 @@ async function start() {
       if (!context || !layer || !map.getLayer(layer)) return null;
       const item = map.queryRenderedFeatures(point, {layers:[layer]})[0];
       if (!item) return null;
-      return `${selectBasins.value === "macro" ? "Крупный бассейн" : "Суббассейн L08"} · HydroBASINS ${item.properties.id}`;
+      return basinLabel(selectBasins.value, item.properties.id);
     }
     map.on("mousemove", e => {
       map.getCanvas().style.cursor = map.queryRenderedFeatures(e.point, {layers: hitLayers()}).length ||
@@ -602,7 +611,10 @@ async function start() {
       const feature = map.queryRenderedFeatures([[x-5,y-5],[x+5,y+5]], {layers:hitLayers()})[0];
       const basin = basinAt(e.point);
       if (!feature) {
-        if (basin) show(e.lngLat, basin, [`${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`]);
+        if (basin) show(e.lngLat, basin.title, [
+          ...(basin.id ? [`HydroBASINS ID: ${basin.id}`] : []),
+          `${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`
+        ]);
         return;
       }
       if (feature.layer.id === auditLayer) {
@@ -635,7 +647,7 @@ async function start() {
         `Слой: ${names[p.waterway] || p.waterway || "нет"} · OSM ID: ${p.osm_id || "нет"}`
       ];
       if (p.intermittent === "yes") lines.push("Пересыхающий водоток");
-      if (basin) lines.push(basin);
+      if (basin) lines.push(basin.title);
       if (p.basin_id) lines.push(`${context ? "ID водосбора в расчёте" : "Суббассейн"}: ${p.basin_id}`);
       else if (coverage) lines.push("Суббассейн: не вычислялся в этом выпуске");
       if (p.isolated === 1) lines.push("На обоих концах нет стыков в этом расчёте.");
