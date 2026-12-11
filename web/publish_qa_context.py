@@ -2,6 +2,8 @@
 """Add diagnostic basin and settlement tiles to an existing rank comparison."""
 import argparse
 import fcntl
+from functools import lru_cache
+from heapq import heapify, heappop, heappush
 import json
 from pathlib import Path
 import subprocess
@@ -17,6 +19,125 @@ MINZOOM = 5
 BOUNDS = (-180, 41, 180, 82)
 LAYERS = {"macro": 5, "sub": 6}
 PLACE_ZOOMS = (5, 6, 7, 8, 9, 10, 11, 12)
+
+
+# Distances are compared on the translucent colors actually seen over a neutral
+# relief background. Keep the macro layer's palette and tones independent.
+SUB_PALETTE = ("#4d8a33", "#a04d9e", "#c06b2a", "#377ead",
+               "#daac25", "#158b82", "#8759b7", "#d65a6d")
+SUB_OPACITY = .47
+
+
+def oklab(color):
+    def linear(channel):
+        v = (int(channel, 16) * SUB_OPACITY + 222 * (1-SUB_OPACITY)) / 255
+        return v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4
+
+    r, g, b = (linear(color[i:i+2]) for i in (1, 3, 5))
+    l = (.4122214708*r + .5363325363*g + .0514459929*b) ** (1/3)
+    m = (.2119034982*r + .6806995451*g + .1073969566*b) ** (1/3)
+    s = (.0883024619*r + .2817188376*g + .6299787005*b) ** (1/3)
+    return (.2104542553*l + .7936177850*m - .0040720468*s,
+            1.9779984951*l - 2.4285922050*m + .4505937099*s,
+            .0259040371*l + .7827717662*m - .8086757660*s)
+
+
+def color_neighbors(graph):
+    labs = list(map(oklab, SUB_PALETTE))
+    distances = [[round(sum((x-y)**2 for x, y in zip(a, b)), 12) for b in labs] for a in labs]
+    tones = range(len(labs))
+    colors = {}
+    seen = {key: set() for key in graph}
+    heap = [(0, -len(ns), key) for key, ns in graph.items()]
+    heapify(heap)
+
+    def preference(tone, used):
+        return tuple(sorted(distances[tone][n] for n in used))
+
+    while heap:
+        sat, degree, key = heappop(heap)
+        if key in colors or -sat != len(seen[key]):
+            continue
+        available = [tone for tone in tones if tone not in seen[key]]
+        if not available:
+            raise ValueError(f"Недостаточно цветов для соседей суббассейна {key}")
+        tone = max(available, key=lambda x: (preference(x, seen[key]), -x))
+        colors[key] = tone
+        for other in graph[key]:
+            if other not in colors and tone not in seen[other]:
+                seen[other].add(tone)
+                heappush(heap, (-len(seen[other]), -len(graph[other]), other))
+
+    # Improve the weakest contrasts after both ends of each edge are known.
+    order = sorted(graph, key=lambda key: (-len(graph[key]), key))
+    for _ in range(3):
+        changed = False
+        for key in order:
+            used = [colors[n] for n in graph[key]]
+            current = colors[key]
+            best = max((x for x in tones if x not in used),
+                       key=lambda x: (preference(x, used), x == current, -x))
+            if best != current:
+                colors[key] = best
+                changed = True
+        if not changed:
+            break
+    if any(colors[key] == colors[n] for key, ns in graph.items() for n in ns):
+        raise ValueError("Соседним суббассейнам назначен одинаковый цвет")
+    return colors
+
+
+def has_segment(geometry):
+    if geometry is None or geometry.IsEmpty():
+        return False
+    kind = ogr.GT_Flatten(geometry.GetGeometryType())
+    if kind in (ogr.wkbLineString, ogr.wkbMultiLineString):
+        return geometry.Length() > 0
+    return kind == ogr.wkbGeometryCollection and any(
+        has_segment(geometry.GetGeometryRef(i)) for i in range(geometry.GetGeometryCount())
+    )
+
+
+def shared_edges(layer):
+    # Work on full source boundaries once, before clipping/simplifying tiles.
+    rows = {f.GetFID(): (f["id"], f.GetGeometryRef().GetEnvelope()) for f in layer}
+    graph = {key: set() for key, _ in rows.values()}
+
+    @lru_cache(maxsize=1024)
+    def boundary(fid):
+        feature = layer.GetFeature(fid)
+        return feature.GetGeometryRef().Boundary()
+
+    try:
+        for index, (fid, (key, (xmin, xmax, ymin, ymax))) in enumerate(sorted(rows.items()), 1):
+            layer.SetSpatialFilterRect(xmin, ymin, xmax, ymax)
+            candidates = [other.GetFID() for other in layer if other.GetFID() > fid]
+            left = boundary(fid)
+            for other_fid in candidates:
+                right = boundary(other_fid)
+                if has_segment(left.Intersection(right)):
+                    neighbor = rows[other_fid][0]
+                    graph[key].add(neighbor)
+                    graph[neighbor].add(key)
+            if index % 5000 == 0:
+                print(f"Общие границы суббассейнов: {index}/{len(rows)}", flush=True)
+    finally:
+        layer.SetSpatialFilter(None)
+    return graph
+
+
+def color_subbasins(layer):
+    graph = shared_edges(layer)
+    colors = color_neighbors(graph)
+    ids = [f.GetFID() for f in layer]
+    layer.StartTransaction()
+    for fid in ids:
+        feature = layer.GetFeature(fid)
+        feature["tone"] = colors[feature["id"]]
+        layer.SetFeature(feature)
+    layer.CommitTransaction()
+    print(f"Суббассейны: {len(graph)}; общих границ: {sum(map(len, graph.values())) // 2}; совпадений цвета: 0",
+          flush=True)
 
 
 def projection():
@@ -62,6 +183,8 @@ def add_basins(db, macro, sub):
         dest.CommitTransaction()
         if not seen:
             raise ValueError(f"Нет границ для слоя {mode}")
+        if mode == "sub":
+            color_subbasins(dest)
         print(f"{mode}: {len(seen)} бассейнов", flush=True)
 
 
@@ -137,7 +260,8 @@ def publish(root, macro, sub, cache, previews=()):
             (tiles / "metadata.json").unlink()  # No local paths in the HTTP output.
             stage_viewer(stage)
             manifest = stage / "qa-context.json"
-            manifest.write_text(json.dumps({"release": release, "maxzoom": MAXZOOM, "placeZooms": zooms}) + "\n")
+            manifest.write_text(json.dumps({"release": release, "maxzoom": MAXZOOM, "placeZooms": zooms,
+                                            "subbasinPalette": SUB_PALETTE, "subbasinOpacity": SUB_OPACITY}) + "\n")
             tiles.rename(versioned)
             # Local previews may already share the old manifest by symlink, so link the new data first.
             for preview in previews:
