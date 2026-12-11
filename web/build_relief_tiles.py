@@ -2,11 +2,13 @@
 """Build a sparse, same-origin hillshade pyramid from the local Garmin HGT tree."""
 import argparse
 from collections import defaultdict
+import fcntl
 import json
 from math import asinh, ceil, floor, pi, radians, tan
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 
 import numpy as np
@@ -198,6 +200,48 @@ def build(args):
     print(f"ТАЙЛЫ РЕЛЬЕФА ГОТОВЫ: {out} | {sum(counts.values())} PNG")
 
 
+def link_tiles(src, target, manifest):
+    """Keep the original tiles; publish only regular files in the XYZ layout."""
+    lo, hi = manifest["minzoom"], manifest["maxzoom"]
+    if manifest.get("format") != "png" or not all(type(z) is int for z in (lo, hi)) or not 8 <= lo <= hi <= 10:
+        raise ValueError("Ожидаются PNG-тайлы на зумах 8–10")
+    def directory(path):
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise ValueError(f"Необычный тип каталога тайлов: {path.name}")
+    def link(source, destination):
+        if not stat.S_ISREG(source.lstat().st_mode):
+            raise ValueError(f"Необычный тип файла тайлов: {source.name}")
+        os.link(source, destination)
+    def coordinate(name, limit):
+        return re.fullmatch(r"0|[1-9][0-9]{0,3}", name) and int(name) < limit
+
+    directory(src)
+    target.mkdir()
+    link(src/"credit.txt", target/"credit.txt")
+    counts = {str(z): 0 for z in range(lo, hi+1)}
+    for z in src.iterdir():
+        if z.name == "credit.txt":
+            continue
+        if z.name not in counts:
+            raise ValueError(f"Неизвестный уровень тайлов: {z.name}")
+        directory(z)
+        (target/z.name).mkdir()
+        limit = 1 << int(z.name)
+        for x in z.iterdir():
+            if not coordinate(x.name, limit):
+                raise ValueError(f"Некорректная колонка тайлов z{z.name}: {x.name}")
+            directory(x)
+            (target/z.name/x.name).mkdir()
+            for y in x.iterdir():
+                if y.suffix != ".png" or not coordinate(y.stem, limit):
+                    raise ValueError(f"Некорректное имя тайла: {y.name}")
+                link(y, target/z.name/x.name/y.name)
+                counts[z.name] += 1
+        print(f"z{z.name}: подключено {counts[z.name]} тайлов", flush=True)
+    if not all(counts.values()) or counts != manifest.get("tiles"):
+        raise ValueError("Количество готовых файлов не совпало с манифестом.")
+
+
 def publish(args):
     root, staged = args.root.resolve(), args.staged.resolve()
     if not (root/"current.json").is_file():
@@ -207,15 +251,30 @@ def publish(args):
     if not SLUG.fullmatch(slug):
         raise ValueError("Некорректное имя выпуска")
     src, dest = staged/slug, root/"relief-tiles"/slug
-    if dest.exists() or not (src/"credit.txt").is_file():
-        raise ValueError("Нет готового слоя или такой выпуск уже выложен")
-    dest.parent.mkdir(exist_ok=True)
-    # Same filesystem on exje-bkp: rename is atomic. Keep river files untouched.
-    with tempfile.TemporaryDirectory(prefix=".terrain-publish-", dir=root.parent) as tmp:
-        meta = Path(tmp)/"relief-tiles.json"
-        meta.write_text(json.dumps(manifest,ensure_ascii=False)+"\n",encoding="utf-8")
-        src.rename(dest)
-        meta.replace(root/"relief-tiles.json")
+    keep_source = getattr(args, "keep_source", False)
+    with (root.parent/(root.name + ".build.lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        active = root/"relief-tiles.json"
+        if keep_source and (dest/"credit.txt").is_file() and (src/"credit.txt").is_file() and \
+                (dest/"credit.txt").samefile(src/"credit.txt") and active.is_file() and \
+                json.loads(active.read_text(encoding="utf-8")) == manifest:
+            print(f"Рельеф уже подключён: {slug}")
+            return
+        if dest.exists() or dest.is_symlink() or not (src/"credit.txt").is_file():
+            raise ValueError("Нет готового слоя или такой выпуск уже выложен")
+        if dest.parent.is_symlink():
+            raise ValueError("Каталог relief-tiles не должен быть символьной ссылкой")
+        dest.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".terrain-publish-", dir=root.parent) as tmp:
+            tmp = Path(tmp)
+            meta = tmp/"relief-tiles.json"
+            meta.write_text(json.dumps(manifest,ensure_ascii=False)+"\n",encoding="utf-8")
+            if keep_source:
+                link_tiles(src, tmp/"tiles", manifest)
+                (tmp/"tiles").rename(dest)
+            else:
+                src.rename(dest)
+            meta.replace(active)
     print(f"Рельеф выложен: {slug}; выпуск рек не менялся")
 
 
@@ -234,6 +293,8 @@ def main():
     p = ops.add_parser("publish")
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--staged", type=Path, required=True)
+    p.add_argument("--keep-source", action="store_true",
+                   help="Оставить исходные тайлы, не копируя их содержимое (та же файловая система)")
     args = parser.parse_args()
     gdal.UseExceptions()
     ogr.UseExceptions()
@@ -242,7 +303,7 @@ def main():
     gdal.SetConfigOption("GDAL_PAM_ENABLED","NO")
     try:
         (build if args.operation == "build" else publish)(args)
-    except (OSError, ValueError, RuntimeError) as err:
+    except (OSError, ValueError, RuntimeError, KeyError) as err:
         parser.exit(1,f"Подготовка рельефа остановлена: {err}\n")
 
 
