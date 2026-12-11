@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 
-UNITS = ("river-range-volga.service", "river-range-preview-jobs.service",
+UNITS = ("river-range-volga.service", "river-range-volga-forks.service", "river-range-preview-jobs.service",
          "river-range-local-rivers.service", "river-range-local-relief.service",
          "river-range-schedule.service")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
