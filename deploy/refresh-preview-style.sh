@@ -6,7 +6,7 @@ work=$(cd ../work && pwd)
 qa="$work/map-http/qa-russia-full-20261211"
 previews=()
 shopt -s nullglob
-for run in "$work"/volga-lazy.* "$work"/belaya-lazy.*; do
+for run in "$work"/volga-lazy.* "$work"/belaya-lazy.* "$work"/volga-fork.* "$work"/chapaevka-fork.*; do
   [[ -f "$run/http/current.json" && -f "$run/http/assets/maplibre-gl.js" ]] || continue
   if /usr/bin/python3 - "$run/http/current.json" <<'PY'
 import json
