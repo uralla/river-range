@@ -120,7 +120,7 @@ def read_extra(path):
 def calculate(path, dest, runtime):
     rows, incoming = graph(path)
     statuses, hints = read_extra(path)
-    _, explicit = locate(path, rows, incoming)
+    _, explicit, _ = locate(path, rows, incoming)
     gates, ambiguous, protected = discover(rows,incoming,statuses,explicit)
     if not gates:
         raise ValueError("Нет подтверждённых развилок для опыта")
