@@ -150,14 +150,53 @@ def view(work, unit):
     return [CONTROL.sub(" ", line) for line in output]
 
 
+RESET = "\033[0m"
+PALETTE = {
+    "heading": "1;36", "ok": "1;32", "wait": "1;33",
+    "error": "1;31", "neutral": "2",
+}
+WORDS = {
+    **dict.fromkeys(("active", "running", "success", "complete", "HIT", "STATIC"), "ok"),
+    **dict.fromkeys(("waiting", "queued", "activating", "deactivating", "start",
+                     "MISS", "в работе"), "wait"),
+    **dict.fromkeys(("failed", "exit-code", "interrupted", "timeout",
+                     "FAILURE", "ERROR"), "error"),
+    **dict.fromkeys(("inactive", "dead", "OUTSIDE"), "neutral"),
+}
+TOKENS = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, WORDS)) + r")(?![\w-])")
+TILE_ERROR = re.compile(r" (?:[45]\d\d)(?=  \d)")
+
+
+def style_row(line, enabled):
+    if not enabled:
+        return line
+
+    def paint(value, kind):
+        return f"\033[{PALETTE[kind]}m{value}{RESET}"
+
+    if line.startswith(("River Range", "СЛУЖБЫ /", "КАРТА /", "ЖУРНАЛ ")):
+        return paint(line, "heading")
+    if line.lstrip().startswith(("Последняя ошибка", "Traceback", "Сверка остановлена")):
+        return paint(line, "error")
+    if line.lstrip().startswith("Последний этап"):
+        return paint(line, "wait")
+    if line.lstrip().startswith(("GET ", "HEAD ")):
+        line = TILE_ERROR.sub(lambda m: paint(m[0], "error"), line)
+    return TOKENS.sub(lambda m: paint(m[0], WORDS[m[0]]), line)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit", default=UNITS[0], choices=UNITS+SYSTEM_UNITS, help="Служба для подробного журнала")
     parser.add_argument("--work", type=Path, default=Path(__file__).resolve().parents[2]/"work")
     parser.add_argument("--once", action="store_true", help="Один снимок без перерисовки")
+    parser.add_argument("--color", choices=("auto","always","never"), default="auto")
     args = parser.parse_args()
-    if args.once or not sys.stdout.isatty():
-        print("\n".join(view(args.work,args.unit)))
+    tty = sys.stdout.isatty()
+    color_on = args.color == "always" or (
+        args.color == "auto" and tty and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb")
+    if args.once or not tty:
+        print("\n".join(style_row(row, color_on) for row in view(args.work,args.unit)))
         return
     print("\033[?1049h\033[?25l", end="", flush=True)
     try:
@@ -167,7 +206,7 @@ def main():
             if len(rows) >= height:
                 n = max(3, height // 4)
                 rows = rows[:height-n-2] + ["…"] + rows[-n:]
-            print("\033[H\033[2J" + "\n".join(row[:width-1] for row in rows), end="", flush=True)
+            print("\033[H\033[2J" + "\n".join(style_row(row[:width-1], color_on) for row in rows), end="", flush=True)
             time.sleep(2)
     except KeyboardInterrupt:
         pass
