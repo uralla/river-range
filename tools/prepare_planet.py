@@ -229,23 +229,81 @@ def osm_step(output, args):
     partial.replace(output)
 
 
+def latest_snapshot():
+    listing = subprocess.check_output(
+        ["curl", "-fsSL", "--retry", "3", "--max-time", "90", PLANET + "/"], text=True)
+    dates = set(re.findall(r'href="planet-([0-9]{6})\.osm\.pbf"', listing))
+    checks = set(re.findall(r'href="planet-([0-9]{6})\.osm\.pbf\.md5"', listing))
+    if not dates.intersection(checks):
+        raise ValueError("В каталоге OSM нет пары снимок + MD5. Укажите --snapshot ГГММДД")
+    return max(dates & checks)
+
+
+def prepare_world(result, snapshot):
+    planet = result / f"planet-{snapshot}.osm.pbf"
+    part = planet.with_name(planet.name + ".part")
+    partial_bytes = part.stat().st_size if part.is_file() else 0
+    if not planet.is_file() and shutil.disk_usage(result).free + partial_bytes < 180*VOLUME:
+        raise ValueError("Для первого запуска нужно минимум 180 ГиБ свободного места")
+    say("Скачиваю и проверяю снимок OSM Planet")
+    expected = planet.with_suffix(".pbf.md5")
+    download(f"{PLANET}/{expected.name}", expected)
+    download(f"{PLANET}/{planet.name}", planet, resume=True)
+    digest = verify(planet, expected)
+    stamp = subprocess.run(["osmium", "fileinfo", "-g",
+                            "header.option.osmosis_replication_timestamp", str(planet)],
+                           capture_output=True, text=True, check=False).stdout.strip()
+
+    say("Готовлю мировой PBF водотоков")
+    world = result / "world-waterways.osm.pbf"
+    # Run the first filter globally; subsequent clipping reads only water
+    # ways and their original nodes rather than all objects in Planet.
+
+    manifest = result / "world-source.json"
+    previous = json.loads(manifest.read_text()) if manifest.is_file() else {}
+    if previous and (previous.get("md5") != digest or previous.get("filter") != WATERWAY):
+        raise ValueError("Изменились источник или фильтр. Нужен отдельный каталог сборки")
+    osm_step(world, ["tags-filter", planet, WATERWAY])
+    info = world.stat()
+    if not info.st_size:
+        raise ValueError("Пустой мировой PBF водотоков")
+    record = {"file": world.name, "size": info.st_size, "mtime_ns": info.st_mtime_ns,
+              "planet": planet.name, "md5": digest, "filter": WATERWAY,
+              "osm_timestamp": stamp or None}
+    if previous != record:
+        run("osmium", "check-refs", world)
+        atomic_json(manifest, record)
+    say(f"Мировые водотоки: {world} ({info.st_size / VOLUME:.2f} ГиБ)")
+    return world, planet, digest, stamp
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshot", default="261207", help="Дата выпуска снимка в имени Planet, ГГММДД")
+    parser.add_argument("--snapshot", default="261207", help="ГГММДД или latest для последнего полного снимка")
     parser.add_argument("--work", type=Path, default=REPO.parent / "work")
     parser.add_argument("--admin", type=Path, help="Локальный Natural Earth ADM1 v5.1.2")
-    parser.add_argument("--scope-only", action="store_true", help="Только граница и список полных водосборов")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--world-only", action="store_true", help="Только Planet и мировой PBF водотоков")
+    mode.add_argument("--scope-only", action="store_true", help="Только граница и список полных водосборов")
     args = parser.parse_args()
-    if not re.fullmatch(r"\d{6}", args.snapshot):
+    if args.snapshot == "latest":
+        args.snapshot = latest_snapshot()
+        say(f"Выбран снимок Planet {args.snapshot}")
+    if not re.fullmatch(r"[0-9]{6}", args.snapshot):
         parser.error("--snapshot: шесть цифр")
     work = args.work.resolve()
     if work.is_relative_to(Path("/mnt/nod")) and not os.path.ismount("/mnt/nod"):
         parser.error("NOD не смонтирован")
-    for command in (("curl",) if args.scope_only else ("curl", "osmium", "ogr2ogr")):
+    commands = ["curl"]
+    if not args.scope_only:
+        commands.append("osmium")
+        if not args.world_only:
+            commands.append("ogr2ogr")
+    for command in commands:
         if not shutil.which(command):
             parser.error(f"Нет команды {command}")
     hydro = [work / f"data/static/hydrobasins-{region}-lev08-valid.gpkg" for region in ("eu", "si", "as", "ar")]
-    if not all(path.is_file() for path in hydro):
+    if not args.world_only and not all(path.is_file() for path in hydro):
         parser.error("Нужны четыре локальных HydroBASINS L08: eu, si, as, ar (файлы *-lev08-valid.gpkg)")
     result = work / "planet-west" / args.snapshot
     result.mkdir(parents=True, exist_ok=True)
@@ -254,6 +312,9 @@ def main():
     ogr.UseExceptions()
     with (work / "planet-west" / "prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.world_only:
+            prepare_world(result, args.snapshot)
+            return
         manifest = result / "coverage.json"
         mask = result / "extraction-mask.geojson"
         if not (manifest.is_file() and mask.is_file() and (result / "catchments.geojson").is_file()):
@@ -278,30 +339,16 @@ def main():
         if args.scope_only:
             return
 
-        planet = result / f"planet-{args.snapshot}.osm.pbf"
-        part = planet.with_name(planet.name + ".part")
-        partial_bytes = part.stat().st_size if part.is_file() else 0
-        if not planet.is_file() and shutil.disk_usage(result).free + partial_bytes < 180*VOLUME:
-            raise ValueError("Для первого запуска нужно минимум 180 ГиБ свободного места")
+        world, planet, digest, stamp = prepare_world(result, args.snapshot)
         output = result / "waterways.gpkg"
         metadata = result / "source.json"
-        if output.is_file() and metadata.is_file():
+        if output.is_file() and metadata.is_file() and output.stat().st_size:
+            prior = json.loads(metadata.read_text())
+            if prior.get("md5") != digest:
+                raise ValueError("Региональный выпуск относится к другому снимку")
             say(f"Подготовка уже завершена: {output}")
             return
-        say("[2/4] Скачиваю и проверяю снимок OSM Planet")
-        expected = planet.with_suffix(".pbf.md5")
-        download(f"{PLANET}/{expected.name}", expected)
-        download(f"{PLANET}/{planet.name}", planet, resume=True)
-        digest = verify(planet, expected)
-        stamp = subprocess.run(["osmium", "fileinfo", "-g",
-                                "header.option.osmosis_replication_timestamp", str(planet)],
-                               capture_output=True, text=True, check=False).stdout.strip()
-
-        say("[3/4] Оставляю только водотоки OSM и вырезаю область полных водосборов")
-        world = result / "world-waterways.osm.pbf"
-        # Run the first filter globally; subsequent clipping reads only water
-        # ways and their original nodes rather than all objects in Planet.
-        osm_step(world, ["tags-filter", planet, WATERWAY])
+        say("[3/4] Вырезаю область полных водосборов")
         subset = result / "basin-waterways.osm.pbf"
         osm_step(subset, ["extract", "-p", mask, "-s", "complete_ways", world])
         run("osmium", "check-refs", subset)
@@ -310,7 +357,7 @@ def main():
             run(sys.executable, "-u", REPO / "extract_waterways.py", subset, output)
         atomic_json(metadata, {"file": planet.name, "planet_url": f"{PLANET}/{planet.name}",
                                "md5": digest, "osm_timestamp": stamp or None,
-                               "coverage": "coverage.json", "waterways": output.name,
+                               "coverage": "coverage.json", "world": world.name, "waterways": output.name,
                                "ranked": False, "published": False})
         say(f"ГОТОВО: {output} (ранжирование и карта не запускались)")
 

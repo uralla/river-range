@@ -12,7 +12,7 @@ River Range рассчитывает ранги водотоков по данн
 
 - [Запуск проверки и сбор справочника](deploy/volga-audit.md)
 - [Аудит от 12 декабря](docs/audit-2026-12-12.md) и [этапы с критериями приёмки](docs/roadmap.md)
-- [Подготовка Planet](deploy/planet.md) выполняется отдельно.
+- [Ручная загрузка Planet и подготовка мирового PBF водотоков на NOD](deploy/planet.md).
 
 Исходники расчёта находятся в [src/pipeline](src/pipeline).
 После правок выполните `python3 tools/build_pipeline.py`, затем
