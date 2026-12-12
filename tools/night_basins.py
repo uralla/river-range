@@ -1,0 +1,377 @@
+"""Independent terminal catchments from a local Planet. Never switch work/current."""
+import argparse
+from collections import defaultdict
+from contextlib import closing, contextmanager
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+from osgeo import ogr, gdal
+import prepare_planet as planet
+import volga_channels
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from backend.manager import Manager, Deferred
+from backend.osm_snapshot import snapshot
+
+VOLGA = 2080068680
+WORK = ROOT.parent / "work"
+say, save, run = planet.say, planet.atomic_json, planet.run
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+@contextmanager
+def guard(manager):
+    # Release Garmin's lease between basins, including during retries.
+    while True:
+        try:
+            with manager.guard():
+                yield
+            return
+        except Deferred as exc:
+            say(f"Отложено на 5 минут: {exc}")
+            time.sleep(300)
+
+
+def masks(admin, hydro, target):
+    if (target / "plan.json").exists():
+        return read(target / "plan.json")
+    country, regions = planet.scope(admin, nationwide=True)
+    if "RU-CHU" not in regions:
+        raise ValueError("Нет Чукотки в восточной части охвата")
+    outlets, members = planet.select_members(country, hydro)
+    if VOLGA not in outlets:
+        raise ValueError("Не найден водосбор Волги")
+    grouped = defaultdict(list)
+    for layer in planet.layers(hydro):
+        for row in layer:
+            ident = int(row["HYBAS_ID"])
+            if ident in members:
+                grouped[members[ident]].append(row.GetGeometryRef().Clone())
+    target.mkdir(exist_ok=True)
+    sizes = {k: len(v) for k, v in grouped.items()}
+    for key, shapes in grouped.items():
+        path = target / f"{key}.geojson"
+        if not path.exists():
+            planet.mask_geometry(path, planet.union(shapes))
+        shapes.clear()
+    plan = dict(regions=regions, ids=[VOLGA] + sorted(outlets - {VOLGA},
+                key=lambda k: (-sizes[k], k)), subbasins=members)
+    save(target / "plan.json", plan)
+    return plan
+
+
+def extract(world, dest):
+    if dest.exists():
+        with closing(sqlite3.connect(dest.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if not db.execute("SELECT 1 FROM rtree_waterways_geom LIMIT 1").fetchone():
+                raise ValueError("Нет индекса водотоков")
+        return
+    say("Строю единый пространственный индекс водотоков Planet без расчёта рангов")
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        out = Path(tmp) / "waterways.gpkg"
+        run("ogr2ogr", "--config", "CPL_TMPDIR", tmp, "-f", "GPKG", "-nln", "waterways",
+            "-select", "osm_id,name,waterway,other_tags",
+            "-where", "waterway IN ('river','stream','ditch','drain','canal')",
+            "-wrapdateline", "-t_srs", "EPSG:4326", "-explodecollections", "-nlt", "LINESTRING",
+            "-lco", "SPATIAL_INDEX=YES", out, world, "lines")
+        with closing(sqlite3.connect(out)) as db:
+            if not db.execute("SELECT 1 FROM rtree_waterways_geom LIMIT 1").fetchone():
+                raise ValueError("Пустой индекс водотоков")
+        out.rename(dest)
+
+
+def lines(shape):
+    if shape is None or shape.IsEmpty():
+        return
+    kind = ogr.GT_Flatten(shape.GetGeometryType())
+    if kind == ogr.wkbLineString:
+        if shape.Length() > 0:
+            yield shape
+    elif kind in (ogr.wkbGeometryCollection, ogr.wkbMultiLineString):
+        for i in range(shape.GetGeometryCount()):
+            yield from lines(shape.GetGeometryRef(i))
+
+
+def clip(source, mask, target):
+    shape = ogr.CreateGeometryFromJson(json.dumps(read(mask)["features"][0]["geometry"]))
+    prepared = shape.CreatePreparedGeometry()
+    db = ogr.Open(str(source))
+    layer = db.GetLayerByName("waterways")
+    xmin, xmax, ymin, ymax = shape.GetEnvelope()
+    layer.SetSpatialFilterRect(xmin, ymin, xmax, ymax)
+    out = ogr.GetDriverByName("GPKG").CreateDataSource(str(target))
+    dst = out.CreateLayer("waterways", layer.GetSpatialRef(), ogr.wkbLineString,
+                          options=["SPATIAL_INDEX=NO"])
+    for field in layer.schema:
+        dst.CreateField(field)
+    dst.StartTransaction()
+    counts = defaultdict(int)
+    boundary = None
+    for row in layer:
+        geom = row.GetGeometryRef()
+        west, east, _, _ = geom.GetEnvelope()
+        if east - west > 180:
+            # Never draw an OSM edge across Eurasia through the wrong hemisphere.
+            raise ValueError(f"Не разделён переход 180° у OSM {row['osm_id']}")
+        if not prepared.Intersects(geom):
+            continue
+        if prepared.Contains(geom):
+            result = geom
+        else:
+            counts["boundary_candidates"] += 1
+            if boundary is None:
+                boundary = shape.Boundary()
+            result = geom.Intersection(shape)
+            if any(lines(result.Intersection(boundary))):
+                counts["on_divide"] += 1
+                result = result.Difference(boundary)
+        for part in lines(result):
+            feature = ogr.Feature(dst.GetLayerDefn())
+            feature.SetFrom(row)
+            feature.SetFID(-1)
+            feature.SetGeometry(part)
+            dst.CreateFeature(feature)
+            counts[row["waterway"]] += 1
+    dst.CommitTransaction()
+    dst = out = None
+    return dict(counts)
+
+
+def calculate(key, source, mask, parent, python):
+    parent.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=parent) as tmp:
+        stage = Path(tmp)
+        raw = stage / "waterways.gpkg"
+        counts = clip(source, mask, raw)
+        entry = dict(id=str(key), counts=counts, empty=not (counts.get("river") or counts.get("stream")))
+        if entry["empty"]:
+            return entry
+        run(python, ROOT / "src/pipeline/pipeline_worker.py", "--source", raw,
+            "--output", stage / "rank", "--layer", "waterways", "--rank-only")
+        ranked = stage / "rank/01-ranked/01-ranked.gpkg"
+        output = stage / "output"
+        volga_channels.run(ranked, output, volga=key == VOLGA)
+        gpkg = output / "candidate.gpkg"
+        with closing(sqlite3.connect(gpkg)) as db:
+            db.execute(f"ALTER TABLE osm_segments ADD COLUMN basin_id TEXT NOT NULL DEFAULT '{int(key)}'")
+            db.commit()
+            if db.execute("""SELECT 1 FROM osm_segments WHERE waterway IN ('river','stream')
+                              AND coalesce(river_index,0)<1 LIMIT 1""").fetchone():
+                raise ValueError("Пропущен ранг")
+            name = db.execute("""SELECT name FROM osm_segments WHERE waterway='river'
+                AND trim(name)<>'' GROUP BY name ORDER BY sum(length_m) DESC,name LIMIT 1""").fetchone()
+            entry.update(rows=db.execute("SELECT count(*) FROM osm_segments").fetchone()[0],
+                         name="Волга" if key == VOLGA else (name[0] if name else "Водосбор"))
+        ds = ogr.Open(str(gpkg))
+        w, e, s, n = ds.GetLayerByName("osm_segments").GetExtent()
+        ds = None
+        entry.update(bounds=[w if w < e else max(-180,w-.001), s if s < n else s-.001,
+                             e if w < e else min(180,e+.001), n if s < n else n+.001], sha256=sha(gpkg), version=f"run-{time.time_ns()}")
+        output.rename(parent / entry["version"])
+        return entry
+
+
+def valid(parent, entry):
+    return entry["empty"] or ((parent / entry["version"] / "candidate.gpkg").is_file()
+            and sha(parent / entry["version"] / "candidate.gpkg") == entry["sha256"])
+
+
+def process(base, ids, manager, python, force=None):
+    completed, failures = [], []
+    for i, key in enumerate(ids, 1):
+        parent = base / "basins" / str(key)
+        done = parent / "done.json"
+        failed = parent / "failed.json"
+        say(f"[{i}/{len(ids)}] Водосбор {key}")
+        try:
+            if key != force and done.exists() and not failed.exists():
+                entry = read(done)
+                if valid(parent, entry):
+                    completed.append(entry)
+                    continue
+            parent.mkdir(exist_ok=True, parents=True)
+            with guard(manager):
+                save(failed, dict(status="in_progress"))
+                entry = calculate(key, base / "waterways.gpkg",
+                                  base / "masks" / f"{key}.geojson", parent, python)
+                if key == VOLGA and entry["empty"]:
+                    raise ValueError("Нет рек Волги")
+                save(done, entry)
+                failed.unlink()
+                completed.append(entry)
+        except Exception as exc:
+            traceback.print_exc()
+            save(failed, dict(status="failed", error=str(exc)))
+            failures.append(key)
+            if key == VOLGA:
+                break
+        finally:
+            save(base / "progress.json", dict(total=len(ids), completed=len(completed),
+                 empty=sum(e["empty"] for e in completed), failed=failures, last=key))
+    if failures:
+        raise RuntimeError(f"Выпуск остановлен, повторите запуск. Ошибки: {failures}")
+    return [e for e in completed if not e["empty"]]
+
+
+def combine(files, dest):
+    """Concatenate for display only. Local graph node numbers must not collide."""
+    shutil.copyfile(files[0], dest)
+    with closing(sqlite3.connect(dest)) as db:
+        fields = [r[1] for r in db.execute("PRAGMA table_info(osm_segments)") if r[1] != "fid"]
+        columns = ",".join(fields)
+        size = "SELECT coalesce(max(max(node_from,node_to)),0) FROM "
+        offset = max(0, db.execute(size + "osm_segments").fetchone()[0])
+        for path in files[1:]:
+            db.execute("ATTACH DATABASE ? AS part", (str(path),))
+            values = ",".join(f"CASE WHEN {f}>0 THEN {f}+{offset} ELSE {f} END"
+                              if f in ("node_from","node_to") else f for f in fields)
+            db.execute(f"INSERT INTO osm_segments({columns}) SELECT {values} FROM part.osm_segments")
+            offset += max(0, db.execute(size + "part.osm_segments").fetchone()[0])
+            db.commit()
+            db.execute("DETACH DATABASE part")
+        db.execute("""UPDATE gpkg_contents SET min_x=NULL,max_x=NULL,min_y=NULL,max_y=NULL
+                      WHERE table_name='osm_segments'""")
+        db.commit()
+
+
+def build_map(base, entries, stamp, work=WORK):
+    release = "ru-" + time.strftime("%Y%m%d-%H%M%S")
+    dest = base / release
+    with tempfile.TemporaryDirectory(dir=base) as tmp:
+        stage = Path(tmp)
+        http = stage / "http"
+        downloads = http / "downloads" / release
+        downloads.mkdir(parents=True)
+        files, catalog = [], []
+        for e in entries:
+            source = base / "basins" / e["id"] / e["version"] / "candidate.gpkg"
+            target = downloads / (e["id"] + ".gpkg")
+            shutil.copyfile(source, target)
+            if sha(target) != e["sha256"]:
+                raise ValueError(f"Изменён файл {source}")
+            files.append(target)
+            catalog.append({key:e[key] for key in ("id","name","bounds","rows")})
+        merged = stage / "combined.gpkg"
+        combine(files, merged)
+        with closing(sqlite3.connect(merged)) as db:
+            if dict(db.execute("SELECT basin_id,count(*) FROM osm_segments GROUP BY basin_id")) != {
+                    e["id"]:e["rows"] for e in entries}:
+                raise ValueError("Нарушена принадлежность линий при сборке")
+        cache = work / "map-http/map-cache"
+        if cache.is_dir():
+            (stage / "map-cache").symlink_to(cache)
+        live = work / "current/http"
+        if (live / "qa-context.json").is_file():
+            ctx = read(live / "qa-context.json")["release"]
+            if not re.fullmatch("ctx-[a-z0-9]+", ctx):
+                raise ValueError("Неизвестный контекст")
+            for name in (ctx, "qa-context.json", "relief-tiles", "relief-tiles.json"):
+                if (live / name).exists():
+                    (http / name).symlink_to((live / name).resolve())
+        run(sys.executable, ROOT / "web/build.py", merged, "--layer", "osm_segments",
+            "--root", http, "--release", release, "--maxzoom", 12, "--preclipped-basins",
+            "--lazy-store", stage / "index", "--progressive-ranks", "--osm-snapshot-timestamp", stamp)
+        merged.unlink()
+        manifest = http / "river-tiles" / release / "manifest.json"
+        meta = read(manifest)
+        meta.update(basins=catalog, minzoom=2, hasContext=(http / "qa-context.json").is_file(),
+                    hasRelief=(http / "relief-tiles.json").is_file())
+        save(manifest, meta)
+        save(http / "current.json", meta)
+        stage.rename(dest)
+    save(base / "candidate.json", dict(path=str(dest), release=release, basins=len(entries)))
+    say(f"Кандидат для проверки: {dest}. Действующая карта не изменена.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--snapshot", default="261207")
+    parser.add_argument("--basin", type=int, help="Пересчитать только указанный выход")
+    parser.add_argument("--rank-only", action="store_true")
+    args = parser.parse_args()
+    if not re.fullmatch("[0-9]{6}", args.snapshot):
+        parser.error("Нужна дата YYMMDD")
+    gdal.UseExceptions()
+    ogr.UseExceptions()
+    folder = WORK / "planet-west" / args.snapshot
+    pbf = folder / f"planet-{args.snapshot}.osm.pbf"
+    if not pbf.is_file():
+        parser.error(f"Нет локального снимка {pbf}")
+    hydro = [WORK / f"data/static/hydrobasins-{region}-lev08-valid.gpkg"
+             for region in ("eu","si","as","ar")]
+    python = next((p for p in [*sorted((WORK / "runtime").glob("*/venv/bin/python")),
+                  WORK / "quality-venv/bin/python", Path(sys.executable)]
+                  if p.exists() and not subprocess.call([p, "-c", "from shapely import force_2d; import pyproj"],
+                                                       stderr=subprocess.DEVNULL)), None)
+    if not python:
+        parser.error("Не найдено окружение с Shapely и pyproj")
+    base = WORK / "national" / args.snapshot
+    base.mkdir(parents=True, exist_ok=True)
+    with (base / "night.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cfg = ROOT.parent / "backend-config.json"
+        if not cfg.is_file():
+            cfg = base / "guard.json"
+            save(cfg, dict(root=str(ROOT.parent), python=str(python)))
+        manager = Manager(cfg)
+        if manager.root != ROOT.parent:
+            parser.error("Чужая конфигурация")
+        with guard(manager), (folder.parent / "prepare.lock").open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            admin = folder.parent / "natural-earth-admin1-v5.1.2.geojson"
+            planet.download(planet.NE, admin)
+            if sha(admin) != planet.NE_SHA256:
+                raise ValueError("Ошибка SHA256 Natural Earth")
+            inputs = {p.name:sha(p) for p in hydro}
+            record = folder / "world-source.json"
+            cached = folder / "world-waterways.osm.pbf"
+            if cached.exists():
+                prior = read(record) if record.exists() else {}
+                stat = cached.stat()
+                if (prior.get("planet"),prior.get("size"),prior.get("mtime_ns")) != (
+                        pbf.name,stat.st_size,stat.st_mtime_ns):
+                    raise ValueError(f"Проверьте происхождение мирового PBF: {cached}")
+            world, _, md5, stamp = planet.prepare_world(folder, args.snapshot)
+            inputs.update(planet_md5=md5, osm=snapshot(stamp), filter=planet.WATERWAY,
+                          boundaries=planet.NE_SHA256)
+            receipt = base / "inputs.json"
+            if receipt.exists() and read(receipt) != inputs:
+                raise ValueError("Исходники изменились. Используйте отдельную сборку")
+            save(receipt, inputs)
+            plan = masks(admin, hydro, base / "masks")
+            ids = plan["ids"]
+            if args.basin is not None and args.basin not in ids:
+                parser.error("Нет указанного водосбора в плане")
+            say(f"Выбрано водосборов: {len(ids)}")
+            extract(world, base / "waterways.gpkg")
+        if args.basin is not None:
+            process(base, [args.basin], manager, python, args.basin)
+            say("Готов один водосбор. Повторите обычный запуск для сборки карты.")
+            return
+        entries = process(base, ids, manager, python)
+        if not args.rank_only:
+            with guard(manager):
+                build_map(base, entries, stamp)
+
+
+if __name__ == "__main__":
+    main()

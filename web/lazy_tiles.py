@@ -283,11 +283,11 @@ class Handler(SimpleHTTPRequestHandler):
         release, *parts = match.groups()
         z, x, y = map(int, parts)
         meta = self.server.tiles.release.get(release)
-        if meta is None or not 5 <= z <= min(meta["maxzoom"], 12) or max(x, y) >= 1 << z:
+        if meta is None or not meta.get("minzoom", 5) <= z <= min(meta["maxzoom"], 12) or max(x, y) >= 1 << z:
             return self.send_error(404)
         try:
-            if z == 5:
-                static = Path(self.directory) / "river-tiles" / release / "5" / str(x) / (str(y) + ".mvt")
+            if z <= 5:
+                static = Path(self.directory) / "river-tiles" / release / str(z) / str(x) / (str(y) + ".mvt")
                 data, status = (static.read_bytes() if static.is_file() else b""), "STATIC"
             elif head:
                 # A metadata request must not start a tile render.

@@ -195,14 +195,14 @@ def experiment(rows, incoming, hints, explicit):
     groups, details = classify(rows)
     eligible = {g for g, d in details.items() if d["kind"] in COMPLEX}
     status = {f: r[9] for f, r in rows.items()}
-    gates, ambiguous, keep = discover(rows, incoming, status, explicit)
+    gates, ambiguous, keep = discover(rows, incoming, status, explicit or (None, None))
     gates = [gate for gate in gates if rows[gate[1]][7] in eligible]
-    if explicit not in [(a, b) for a, b, _ in gates]:
+    if explicit is not None and explicit not in [(a, b) for a, b, _ in gates]:
         raise ValueError("Контрольная развилка не в сложной группе")
     for a, b, _ in gates:
         if status[a] == "cycle_component" or status[b] == "cycle_component":
             raise ValueError("Вход в цикл исключён из опыта")
-    controls = {f for f, r in rows.items() if (r[8] or "").strip().casefold() in KEEP}
+    controls = {f for f, r in rows.items() if explicit is not None and (r[8] or "").strip().casefold() in KEEP}
     keep.update(controls)
     keep.update(f for f, r in rows.items() if r[9] == "cycle_component")
     seeds = {f: h for f, h in hints.items() if rows[f][0] not in incoming}
@@ -284,7 +284,7 @@ def experiment(rows, incoming, hints, explicit):
     return report
 
 
-def run(path, dest):
+def run(path, dest, *, volga=True):
     if dest.exists():
         raise FileExistsError(dest)
 
@@ -297,8 +297,9 @@ def run(path, dest):
     digest = source_hash()
     rows, incoming = graph(path)
     _, hints = read_extra(path)
-    report = experiment(rows, incoming, hints, anchor(path, rows, incoming))
-    if not KEEP <= {n.strip().casefold() for n in report["controls"]}:
+    explicit = anchor(path, rows, incoming) if volga else None
+    report = experiment(rows, incoming, hints, explicit)
+    if volga and not KEEP <= {n.strip().casefold() for n in report["controls"]}:
         raise ValueError("Нет всех четырёх контрольных рек")
     report.update(
         input_sha256=digest,

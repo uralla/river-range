@@ -13,7 +13,8 @@
   <header>
     <div><h1>Ранжирование рек</h1><small id="osm-version" hidden></small></div>
     <div class="tools">
-      <label>Исходный дамп <select id="source" disabled></select></label>
+      <label id="source-control">Исходный дамп <select id="source" disabled></select></label>
+      <label id="catchment-control" hidden>Бассейны <select id="catchment"><option value="">Все бассейны</option></select></label>
       <label id="release-control" hidden>Тестовая сборка <select id="release"></select></label>
       <a id="ranked-download" class="ranked-download" role="link" aria-disabled="true">Скачать gpkg</a>
       <label id="reference-control" hidden>Контрольная точка <select id="checks"><option value="">Выбрать…</option></select></label>

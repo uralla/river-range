@@ -91,7 +91,12 @@ http {{
                     self.assertEqual(get(path+"?test=2"), (200, "HIT"))
                     self.assertEqual(get(path, False)[0], 401)
                 self.assertEqual(len(requests), 6)
-                for path in ("data.gpkg", "monitor.json", "index/", ".env"):
+                file = "downloads/ru-20261212-234500/2080068680.gpkg"
+                self.assertEqual(get(file, False)[0], 401)
+                self.assertEqual(get(file), (200, "BYPASS"))
+                self.assertEqual(get(file), (200, "BYPASS"))
+                self.assertEqual(len(requests), 8)
+                for path in ("downloads/ru-20261212-234500/index.gpkg", "downloads/a.gpkg", "data.gpkg", "monitor.json", "index/", ".env"):
                     self.assertEqual(get(path)[0], 404)
                 for _ in range(2):
                     self.assertEqual(get("river-tiles/missing/7/2/3.mvt"), (503, "MISS"))

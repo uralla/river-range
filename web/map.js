@@ -353,19 +353,20 @@ function releaseBasin(meta) {
   return meta.coverage_basin == null && !meta.hasBasin &&
     /^belaya-scales-\d{8}-\d{6}$/.test(meta.release) ? "belaya" : null;
 }
-function fit() { map.fitBounds(current.bounds, {padding: 48, maxZoom: 12, duration: 0}); }
+function fit() { map.fitBounds(current.viewBounds || current.bounds, {padding: 48, maxZoom: 12, duration: 0}); }
 
 async function start() {
   const params = new URLSearchParams(location.search);
   const initialHash = location.hash;
   let showAudit = params.get("audit") === "1";
-  const basinData = fetch(absolute("basin-overlay.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
-    .then(r => r.ok ? r.json() : null).catch(() => null);
-  const placeData = fetch(absolute("places.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
-    .then(r => r.ok ? r.json() : null).catch(() => null);
   const latest = await json("current.json");
+  const national = Array.isArray(latest.basins);
+  const basinData = national ? Promise.resolve(null) : fetch(absolute("basin-overlay.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
+    .then(r => r.ok ? r.json() : null).catch(() => null);
+  const placeData = national ? Promise.resolve(null) : fetch(absolute("places.json"), {cache:"no-cache", signal:AbortSignal.timeout(8000)})
+    .then(r => r.ok ? r.json() : null).catch(() => null);
   const sourceControl = $("source");
-  const selection = params.get("release");
+  const selection = national ? null : params.get("release");
   if (selection && !safeRelease.test(selection)) throw new Error("Недопустимый выпуск");
   const selectedSource = sources.find(entry => entry.id === params.get("source")) ||
     (selection && sources.find(entry => entry.release === selection)) || sources[0];
@@ -374,7 +375,7 @@ async function start() {
   current = release === latest.release ? latest : await json(`river-tiles/${release}/manifest.json`);
   if (current.release !== release) throw new Error("Некорректный манифест выпуска");
   showAudit ||= current.audit_kind === "rank-comparison";
-  const context = (current.audit_kind === "rank-comparison" || current.basin_clip || (current.progressive_ranks && latest.audit_kind === "rank-comparison")) ?
+  const context = (!national || current.hasContext) && (current.audit_kind === "rank-comparison" || current.basin_clip || (current.progressive_ranks && latest.audit_kind === "rank-comparison")) ?
     await fetch(absolute("qa-context.json"), {cache:"no-cache", signal:AbortSignal.timeout(3500)})
       .then(r => r.ok ? r.json() : null).then(d => validContext(d) ? d : null).catch(() => null) : null;
   const version = $("osm-version");
@@ -384,7 +385,8 @@ async function start() {
       const time = document.createElement("time");
       time.dateTime = date;
       time.textContent = date.split("-").reverse().join(".");
-      version.replaceChildren("Версия данных OSM: ", time);
+      if (national) version.replaceChildren(time);
+      else version.replaceChildren("Версия данных OSM: ", time);
     } else {
       version.textContent = "Версия данных OSM: дата не подтверждена";
     }
@@ -395,6 +397,30 @@ async function start() {
   }
   sourceControl.disabled = sources.length < 2;
   const download = $("ranked-download");
+  const minimumZoom = current.minzoom ?? 5;
+  const chosen = national && current.basins.find(b => b.id === params.get("basin"));
+  const forBasin = filter => chosen ?
+    ["all", ["==", ["to-string", ["get", "basin_id"]], chosen.id], filter] : filter;
+  if (national) {
+    $("source-control").hidden = true;
+    $("hydro-credit").hidden = false;
+    $("catchment-control").hidden = false;
+    const select = $("catchment");
+    for (const basin of [...current.basins].sort((a,b) => a.name.localeCompare(b.name, "ru"))) {
+      select.add(new Option(basin.name + " · " + basin.id, basin.id, false, basin === chosen));
+    }
+    if (chosen && /^[0-9]+$/.test(chosen.id)) {
+      download.href = absolute(`downloads/${release}/${chosen.id}.gpkg`);
+      download.download = chosen.id + ".gpkg";
+      download.removeAttribute("aria-disabled");
+      current.bounds = chosen.bounds;
+    }
+    select.onchange = () => {
+      if (select.value) params.set("basin", select.value); else params.delete("basin");
+      for (const key of ["release","compare","source","all"]) params.delete(key);
+      location.assign(location.pathname + "?" + params.toString());
+    };
+  }
   // Do not offer the currently selected archive when viewing a historic build.
   if (!selection && selectedSource.release &&
       /^downloads\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.gpkg$/.test(selectedSource.download ?? "")) {
@@ -417,7 +443,7 @@ async function start() {
     reload();
   };
   // Keep selection of previous builds on explicit QA links, not in the main UI.
-  if (showAudit || params.has("compare")) {
+  if (!national && (showAudit || params.has("compare"))) {
     const control = $("release");
     const extra = (params.get("compare") || "").split(",").filter(id => safeRelease.test(id)).slice(0, 5);
     const recent = (latest.recent || []).filter(id => safeRelease.test(id));
@@ -436,7 +462,11 @@ async function start() {
   const legacyMode = params.get("basins");
   const defaultMode = context || current.macroBasins?.length ? "macro" : "none";
   const requestedMode = ({0:"none",1:"macro",none:"none",macro:"macro",sub:"sub"})[legacyMode] || defaultMode;
-  const extent = [[current.bounds[0], current.bounds[1]], [current.bounds[2], current.bounds[3]]];
+  // Keep the Pacific edge of Russia next to Chukotka on the wrapped map.
+  if (national && !chosen && current.bounds[2] - current.bounds[0] > 300) {
+    current.viewBounds = [18, current.bounds[1], 192, current.bounds[3]];
+  }
+  const extent = current.viewBounds || current.bounds;
   map = new maplibregl.Map({
     transformRequest: (url, kind) => {
       if (kind === "Tile" && /\/river-tiles\/[a-z0-9-]+\/5\/\d+\/\d+\.mvt$/.test(url)) {
@@ -445,7 +475,7 @@ async function start() {
       return {url};
     },
     container: "map", attributionControl: false, bounds: extent, fitBoundsOptions: {padding: 48, maxZoom: 12},
-    minZoom: 5, maxZoom: 19, maxPitch: 0, dragRotate: false, hash: true,
+    minZoom: minimumZoom, maxZoom: 19, maxPitch: 0, dragRotate: false, hash: true,
     style: {version: 8, sources: {}, layers: [
       {id: "paper", type: "background", paint: {"background-color": "#ecf1e7"}}
     ]}
@@ -469,7 +499,7 @@ async function start() {
         .replaceAll("%7B", "{").replaceAll("%7D", "}")],
       bounds: current.bounds, minzoom: minimum, maxzoom: current.maxzoom
     });
-    add("normal", 5);
+    add("normal", minimumZoom);
     // MapLibre underzooms no vector tiles. "Все ранги" instead zooms into the first
     // level where all of them exist, and holds the map there while selected.
     for (const [layer, minzoom] of Object.entries(current.layers).sort((a,b) => b[1]-a[1])) {
@@ -479,7 +509,7 @@ async function start() {
         const lineId = dashed ? id + "-intermittent" : id;
         ids.push(lineId);
         map.addLayer({id:lineId, type:"line", source:"normal", "source-layer":layer, minzoom,
-          filter: dashed ? intermittent : ["!", intermittent],
+          filter: forBasin(dashed ? intermittent : ["!", intermittent]),
           paint: {"line-color": riverTone, "line-width": riverWidth, "line-opacity": .88,
             ...(dashed ? {"line-dasharray": [3, 2.5]} : {})},
           layout: {"line-cap": dashed ? "butt" : "round", "line-join": "round"}});
@@ -488,7 +518,7 @@ async function start() {
     const labelTiers = Object.entries(current.layers).sort((a,b) => a[1]-b[1]);
     for (const [layer, minzoom] of labelTiers) {
       map.addLayer({id: "river-" + layer + "-name", type:"symbol", source:"normal", "source-layer":layer,
-        minzoom: Math.max(7, minzoom), filter: ["all", ["has", "name"], [">=", rank, labelMinRank]],
+        minzoom: Math.max(7, minzoom), filter: forBasin(["all", ["has", "name"], [">=", rank, labelMinRank]]),
         layout: {"symbol-placement":"line",
           "text-field":["case", [">=", rank, 14], ["upcase", ["get","name"]], ["get","name"]],
           "text-size":riverLabelSize,
@@ -505,14 +535,14 @@ async function start() {
       placeData.then(data => addPlaces(data, beforeLabels, params))
         .catch(error => console.warn("Слой ориентиров недоступен", error));
     }
-    void addRelief(ids[0]);
+    if (!national || current.hasRelief) void addRelief(ids[0]);
     const selectBasins = $("basins");
     const options = Object.fromEntries([...selectBasins.options].map(option => [option.value, option]));
     options.macro.disabled = !context && !current.macroBasins?.length;
     options.sub.disabled = !context;
     if (context) $("basin-legend-title").textContent = "Крупные водосборы: объединены по общему выходу.";
     else swatches([...(current.macroBasins || []), "other"]);
-    $("hydro-credit").hidden = !context && !current.macroBasins?.length;
+    $("hydro-credit").hidden = !national && !context && !current.macroBasins?.length;
     let basinOverlay;
     function applyMode(mode) {
       selectBasins.value = options[mode] && !options[mode].disabled ? mode : "none";
@@ -552,7 +582,7 @@ async function start() {
       $("hydro-credit").hidden = false;
       applyMode(changed ? selectBasins.value : requestedMode);
     }).catch(error => console.warn("Границы бассейнов недоступны", error));
-    $("all").onchange = () => map.setMinZoom($("all").checked ? 11 : 5);
+    $("all").onchange = () => map.setMinZoom($("all").checked ? 11 : minimumZoom);
     $("all").onchange();
     $("reset").onclick = () => { $("all").checked = false; $("all").onchange(); popup?.remove(); fit(); };
     let auditPoints = [];
@@ -683,7 +713,8 @@ async function start() {
       show(e.lngLat, p.name || "Без названия", lines);
     });
     if (!showAudit || !current.audit_points || map.getLayer(auditLayer)) {
-      message(`${selection || !selectedSource.release ? "Предпросмотр: " + current.release : selectedSource.label}${current.progressive_ranks ? " · ранг по длине" : scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${showAudit && current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
+      if (national) message(chosen ? chosen.name + " · " + chosen.id : "Водосборов на карте — " + current.basins.length);
+      else message(`${selection || !selectedSource.release ? "Предпросмотр: " + current.release : selectedSource.label}${current.progressive_ranks ? " · ранг по длине" : scaleAudit ? " · независимый расчёт" : current.hasBasin ? "" : " · без бассейнов"}${showAudit && current.audit_points ? " · точек проверки: " + current.audit_points : ""}`);
     }
   });
   if (!showAudit || current.audit_kind === "rank-comparison") return;

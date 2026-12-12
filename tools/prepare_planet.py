@@ -52,7 +52,7 @@ def union(shapes):
     return merged
 
 
-def scope(path):
+def scope(path, *, nationwide=False):
     ds = ogr.Open(str(path))
     layer = ds.GetLayer()
     layer.SetAttributeFilter("adm0_a3 = 'RUS'")
@@ -66,7 +66,7 @@ def scope(path):
             continue
         # Reject detached dateline pieces when testing whether a region is west
         # of the meridian. Include the whole selected administrative region.
-        if ident == "RU-KYA" or any(15 < p.GetEnvelope()[1] and p.GetEnvelope()[0] < MERIDIAN
+        if nationwide or ident == "RU-KYA" or any(15 < p.GetEnvelope()[1] and p.GetEnvelope()[0] < MERIDIAN
                                     for p in polygon_parts(geom)):
             shapes.append(geom.Clone())
             members.append(ident)
@@ -108,7 +108,8 @@ def layers(paths):
         yield layer
 
 
-def collect(seed, paths):
+def select_members(seed, paths):
+    prepared = seed.CreatePreparedGeometry()
     downstream, hits = {}, set()
     xmin, xmax, ymin, ymax = seed.GetEnvelope()
     for layer in layers(paths):
@@ -123,7 +124,8 @@ def collect(seed, paths):
             x0,x1,y0,y1 = shape.GetEnvelope()
             if x1 <= xmin or x0 >= xmax or y1 <= ymin or y0 >= ymax:
                 continue
-            if seed.Intersects(shape) and any(p.GetArea() > 0 for p in polygon_parts(seed.Intersection(shape))):
+            if prepared.Contains(shape) or (prepared.Intersects(shape) and any(
+                    p.GetArea() > 0 for p in polygon_parts(seed.Intersection(shape)))):
                 hits.add(ident)
     roots = terminals(downstream)
     missing = sorted(i for i in hits if roots[i] is None)
@@ -133,6 +135,11 @@ def collect(seed, paths):
     if not selected:
         raise ValueError("Не найдено водосборов в выбранной зоне")
     members = {i: root for i, root in roots.items() if root in selected}
+    return selected, members
+
+
+def collect(seed, paths):
+    selected, members = select_members(seed, paths)
     geometries = []
     for layer in layers(paths):
         for row in layer:

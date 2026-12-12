@@ -104,7 +104,7 @@ def countergraph(rows, gates):
     side = {f for _,f,_ in gates}
     # Each virtual start is unique. All accepted gates have exactly one incoming
     # river, so removing its transfer does not erase another tributary at the fork.
-    lowest = min(min(r[0],r[1]) for r in rows.values())
+    lowest = min((min(r[0],r[1]) for r in rows.values()), default=0)
     virtual = {fid:lowest-n-1 for n,fid in enumerate(sorted(side))}
     return [(fid, virtual.get(fid, row[0]), row[1],row[2]) for fid,row in rows.items()]
 

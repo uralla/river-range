@@ -117,6 +117,7 @@ def progressive_pieces(row, geometry, distance):
 
 def build(args):
     osm_snapshot = for_build(args.gpkg, getattr(args, "osm_snapshot_timestamp", None))
+    national = getattr(args, "preclipped_basins", False)
     full = getattr(args, "full_network", False)
     progressive = getattr(args, "progressive_ranks", False)
     ogr.UseExceptions()
@@ -129,6 +130,8 @@ def build(args):
     fields = {f.GetName() for f in layer.schema}
     if not {"river_index", "name", "waterway"} <= fields:
         raise ValueError("Нужны поля river_index, name и waterway")
+    if national and "basin_id" not in fields:
+        raise ValueError("Нет basin_id в готовом наборе водосборов")
     srs = layer.GetSpatialRef()
     if not srs:
         raise ValueError("У входного слоя нет системы координат")
@@ -352,12 +355,25 @@ def build(args):
                         *(overview_options() if detail_db else (["-dsco", "MAX_SIZE=2097152"] if full else []))], check=True)
         if detail_db:
             verify_overview(tiles, intermediate)
+            if national:
+                overview = temp / "national"
+                subprocess.run(["ogr2ogr", "-f", "MVT", str(overview), str(intermediate), "main",
+                                "-where", "river_index >= 10 OR baseline_rank >= 10",
+                                "-dsco", "FORMAT=DIRECTORY", "-dsco", "TILE_EXTENSION=mvt",
+                                "-dsco", "COMPRESS=NO", "-dsco", "MINZOOM=2", "-dsco", "MAXZOOM=4",
+                                "-dsco", "MAX_SIZE=4194304", "-dsco", "MAX_FEATURES=500000"], check=True)
+                for z in ("2","3","4"):
+                    if (overview / z).exists():
+                        (overview / z).rename(tiles / z)
         elif not any(tiles.glob("*/*/*.mvt")):
             raise ValueError("GDAL не создал ни одного тайла")
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
                 "layers": {n: LAYERS[n]["minzoom"] for n in active},
                 "features": totals, "hasBasin": has_basin, "macroBasins": sorted(used_groups)}
-        if clip is not None:
+        if national:
+            meta["layers"]["main"] = 2
+            meta["minzoom"] = 2
+        if clip is not None or national:
             meta["basin_clip"] = True
         if progressive:
             meta["progressive_ranks"] = counts
@@ -423,12 +439,17 @@ def main():
                         help="Отбор линий по WGS84; целые пересекающие линии сохраняются")
     parser.add_argument("--clip-basin", type=Path, help="Обрезать отображение по полигону водосбора, не меняя расчёт")
     parser.add_argument("--lazy-store", type=Path, help="Сохранить индекс для расчёта деталей, заранее создать только z5")
+    parser.add_argument("--preclipped-basins", action="store_true",
+                        help="Отдельный новый каталог для независимо рассчитанных водосборов")
     args = parser.parse_args()
+    if args.preclipped_basins and (args.clip_basin or args.bbox or not args.lazy_store
+                                  or args.root.exists() and (args.root / "current.json").exists()):
+        parser.error("Нужны новый HTTP-каталог и закрытый индекс готовых бассейнов")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", args.release):
         parser.error("Неподходящий идентификатор выпуска")
     if args.clip_basin and (args.bbox or args.full_network or not args.no_activate):
         parser.error("--clip-basin требует --no-activate и несовместим с --bbox/--full-network.")
-    if args.progressive_ranks and ((not args.bbox and not args.clip_basin) or not args.no_activate):
+    if args.progressive_ranks and not args.preclipped_basins and ((not args.bbox and not args.clip_basin) or not args.no_activate):
         parser.error("--progressive-ranks требует --bbox или --clip-basin, а также --no-activate.")
     if args.full_network and args.bbox:
         parser.error("--full-network несовместим с --bbox")
@@ -442,7 +463,7 @@ def main():
         args.root = args.root.resolve()
         if args.lazy_store:
             args.lazy_store = args.lazy_store.resolve()
-            if not args.clip_basin or args.lazy_store.is_relative_to(args.root):
+            if not (args.clip_basin or args.preclipped_basins) or args.lazy_store.is_relative_to(args.root):
                 raise ValueError("--lazy-store требует --clip-basin и закрытого каталога вне HTTP-корня")
             args.lazy_store.mkdir(parents=True, exist_ok=True, mode=0o700)
         args.root.parent.mkdir(parents=True, exist_ok=True)

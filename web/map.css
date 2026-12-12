@@ -26,4 +26,4 @@ footer {padding:.4rem 1rem; background:#fff; font-size:.8rem}
 footer a,.ranked-download[href] {color:#11685d}
 .ranked-download {font-size:.875rem}
 .ranked-download[aria-disabled="true"] {color:#57696b; cursor:default}
-#source {max-width: min(18rem, 75vw)}
+#source, #catchment {max-width: min(18rem, 75vw)}
