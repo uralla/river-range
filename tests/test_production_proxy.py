@@ -1,0 +1,100 @@
+"""Run against an isolated nginx and a mock tile server, without root."""
+import http.client
+import http.server
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+NGINX = os.getenv("NGINX_BIN") or shutil.which("nginx")
+SOURCE = Path(__file__).resolve().parents[1] / "deploy/production"
+
+
+@unittest.skipUnless(NGINX, "nginx unavailable")
+class ProxyTest(unittest.TestCase):
+    def test_auth_cache_and_paths(self):
+        requests = []
+
+        class Origin(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                requests.append((self.path, self.headers.get("Authorization"), self.headers.get("Cookie")))
+                self.send_response(503 if "missing" in self.path else 200)
+                self.send_header("Cache-Control", "private, immutable")
+                self.end_headers()
+                self.wfile.write(b"map")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Origin)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root/"river-range.htpasswd").write_text("u:{PLAIN}p\n")
+            for name in ("nginx-cache.conf", "river-range.proxy.conf", "river-range.location.conf"):
+                data = (SOURCE/name).read_text()
+                for path in ("/etc/nginx/", "/var/log/nginx/", "/var/cache/nginx/"):
+                    data = data.replace(path, td + "/")
+                (root/name).write_text(data.replace(":18084", ":" + str(server.server_port)))
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            (root/"nginx.conf").write_text(f"""
+daemon off;
+pid nginx.pid;
+error_log stderr crit;
+events {{}}
+http {{
+  access_log off;
+  client_body_temp_path body;
+  proxy_temp_path proxy;
+  fastcgi_temp_path fastcgi;
+  uwsgi_temp_path uwsgi;
+  scgi_temp_path scgi;
+  include nginx-cache.conf;
+  server {{ listen 127.0.0.1:{port}; include river-range.location.conf; }}
+}}
+""")
+            proc = subprocess.Popen([NGINX, "-e", "stderr", "-p", td, "-c", "nginx.conf"])
+            try:
+                def get(path, auth=True):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                    headers = {"Authorization": "Basic dTpw", "Cookie": "secret=1"} if auth else {}
+                    conn.request("GET", "/river-range/" + path, headers=headers)
+                    resp = conn.getresponse()
+                    resp.read()
+                    conn.close()
+                    return resp.status, resp.getheader("X-River-Cache")
+
+                for _ in range(100):
+                    self.assertIsNone(proc.poll())
+                    try:
+                        status = get("", False)[0]
+                        break
+                    except ConnectionRefusedError:
+                        time.sleep(.02)
+                else:
+                    self.fail("nginx startup timeout")
+                self.assertEqual(status, 401)
+                for path in ("", "qa-context.json", "ctx-abcd1234/5/1/2.mvt",
+                             "relief-tiles/r1/5/1/2.webp", "river-tiles/volga-base/7/2/3.mvt",
+                             "river-tiles/volga-channels/7/2/3.mvt"):
+                    self.assertEqual(get(path+"?test=1"), (200, "MISS"))
+                    self.assertEqual(requests[-1], ("/" + (path or "index.html"), None, None))
+                    self.assertEqual(get(path+"?test=2"), (200, "HIT"))
+                    self.assertEqual(get(path, False)[0], 401)
+                self.assertEqual(len(requests), 6)
+                for path in ("data.gpkg", "monitor.json", "index/", ".env"):
+                    self.assertEqual(get(path)[0], 404)
+                for _ in range(2):
+                    self.assertEqual(get("river-tiles/missing/7/2/3.mvt"), (503, "MISS"))
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)

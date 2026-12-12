@@ -25,7 +25,7 @@ ssh-keygen -y -P '' -f "$key" >/dev/null || {
 }
 dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 dest="$HOME/.config/systemd/user/river-range-tunnel.service"
-install -d "$(dirname -- "$dest")"
+[[ -d $(dirname -- "$dest") ]] || install -d "$(dirname -- "$dest")"
 tmp=$(mktemp "$(dirname -- "$dest")/.rr-unit.XXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 sed -e "s|@RR_IDENTITY@|$key|g" -e "s|@RR_KNOWN_HOSTS@|$hosts|g" "$dir/river-range-tunnel.service.in" >"$tmp"
