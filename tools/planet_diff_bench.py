@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import re
+import resource
+import select
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +19,8 @@ from pathlib import Path
 BASE = "https://planet.openstreetmap.org/replication/day"
 ROOT = Path(__file__).resolve().parents[1]
 GIB = 1024**3
+RESERVE = 30 * GIB
+MARGIN = 2 * GIB
 WATER = "w/waterway=river,stream,canal,ditch,drain"
 
 
@@ -139,10 +143,38 @@ def changes(cache, n):
     return path, False
 
 
-def measure(cmd, log, metrics, label):
+def limited_writer(folder):
+    # Bound this process even if the free-space monitor gets delayed.
+    budget = shutil.disk_usage(folder).free - RESERVE - MARGIN
+    if budget <= 0:
+        raise ValueError(f"{folder}: недостаточно места для сохранения резерва")
+
+    soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
+    return budget if soft == resource.RLIM_INFINITY else min(soft, budget)
+
+
+def wait_with_reserve(child, folder):
+    try:
+        fd = os.pidfd_open(child.pid)
+        try:
+            while not select.select([fd], [], [], 0.5)[0]:
+                space(folder, RESERVE + MARGIN)
+        finally:
+            os.close(fd)
+    except BaseException:
+        child.kill()
+        raise
+
+
+def measure(cmd, log, metrics, label, guarded_dir=None):
     print(label, flush=True)
     start = time.monotonic()
+    if guarded_dir:
+        cap = limited_writer(guarded_dir)
+        cmd = ["prlimit", f"--fsize={cap}:{cap}", "--", *cmd]
     with log.open("wb") as stream, subprocess.Popen(cmd, stdout=stream) as child:
+        if guarded_dir:
+            wait_with_reserve(child, guarded_dir)
         _, status, usage = os.wait4(child.pid, 0)
         child.returncode = os.waitstatus_to_exitcode(status)
     elapsed = time.monotonic() - start
@@ -165,16 +197,35 @@ def space(folder, needed):
     free = shutil.disk_usage(folder).free
     if free < needed:
         raise ValueError(
-            f"Свободно {free / GIB:.1f} ГиБ, нужно минимум {needed / GIB:.1f} ГиБ"
+            f"{folder}: свободно {free / GIB:.1f} ГиБ, нужно минимум {needed / GIB:.1f} ГиБ"
         )
 
 
-def benchmark(src, files, seq, until, folder, report, water):
+def check_storage(folder, scratch, size, water):
+    if scratch is None:
+        space(folder, int(size * (1.4 if water else 1.15)) + MARGIN)
+        return
+    if not scratch.is_dir() or not os.access(scratch, os.W_OK | os.X_OK):
+        raise ValueError(f"Недоступен временный каталог {scratch}")
+    if folder.stat().st_dev == scratch.stat().st_dev:
+        raise ValueError("Для раздельной записи выберите другую файловую систему")
+    space(scratch, int(size * 1.15) + RESERVE + MARGIN)
+    space(folder, (size // 4 if water else 0) + MARGIN)
+
+
+def benchmark(src, files, seq, until, folder, report, water, scratch=None):
     stamp = until.strftime("%Y-%m-%dT%H:%M:%SZ")
     size = src.stat().st_size
     metrics = report["metrics"]
-    with tempfile.TemporaryDirectory(dir=folder, prefix="scratch-") as tmp:
-        out = Path(tmp) / "candidate.osm.pbf"
+    check_storage(folder, scratch, size, water)
+    with (
+        tempfile.TemporaryDirectory(dir=folder, prefix="scratch-") as tmp,
+        tempfile.TemporaryDirectory(
+            dir=scratch or tmp, prefix="river-range-planet-"
+        ) as candidate_dir,
+    ):
+        out = Path(candidate_dir) / "candidate.osm.pbf"
+        print(f"Planet: {src} → {out} · водотоки и отчёт: {folder}", flush=True)
         opts = [
             f"--output-header=osmosis_replication_{k}={v}"
             for k, v in (
@@ -188,7 +239,11 @@ def benchmark(src, files, seq, until, folder, report, water):
             folder / "apply.log",
             metrics,
             "apply",
+            guarded_dir=scratch,
         )
+        if scratch:
+            space(scratch, RESERVE)
+            report["free_after_apply_bytes"] = shutil.disk_usage(scratch).free
         report["candidate_bytes"] = out.stat().st_size
         report["input_mib_per_second"] = round(
             size / 1024**2 / max(0.001, metrics["apply"]["seconds"]), 2
@@ -219,6 +274,44 @@ def benchmark(src, files, seq, until, folder, report, water):
         report["extra_output_bytes"] = report["candidate_bytes"] + report.get(
             "waterways_bytes", 0
         )
+
+
+def compare_baseline(root, report):
+    """Match both the exact diff contents and the set of measured phases."""
+
+    def identity(data):
+        return (
+            data["md5"],
+            data["osmium"],
+            sorted(data["metrics"]),
+            [(f["sequence"], f["sha256"]) for f in data["files"]],
+        )
+
+    for path in sorted(
+        root.glob("*/report.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True
+    ):
+        try:
+            old = json.loads(path.read_text())
+            if (
+                old["status"] != "tested"
+                or old.get("scratch_dir")
+                or identity(old) != identity(report)
+            ):
+                continue
+            times = {}
+            for phase, stats in report["metrics"].items():
+                a, b = old["metrics"][phase]["seconds"], stats["seconds"]
+                times[phase] = {
+                    "baseline_seconds": a,
+                    "current_seconds": b,
+                    "speedup": round(a / b, 3) if b else None,
+                }
+        except (KeyError, ValueError, OSError, TypeError):
+            continue
+        report["comparison"] = {"baseline": str(path), "phases": times}
+        print("Сравнение с", path, json.dumps(times), flush=True)
+        return
+    print("Нет завершённого базового теста с теми же входами и этапами", flush=True)
 
 
 def execute(src, root, args, folder, report):
@@ -297,7 +390,6 @@ def execute(src, root, args, folder, report):
     report["batch_bytes"] = sum(f["bytes"] for f in report["files"])
     if args.cache_only:
         return
-    space(root, int(stat.st_size * (1.4 if args.waterways else 1.15)) + 2 * GIB)
     available = (
         int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1])
         * 1024
@@ -307,7 +399,9 @@ def execute(src, root, args, folder, report):
         raise ValueError(
             "Пакет слишком велик для консервативной оценки RAM (20×). Уменьшите --days"
         )
-    benchmark(src, paths, last, until, folder, report, args.waterways)
+    benchmark(src, paths, last, until, folder, report, args.waterways, args.scratch_dir)
+    if args.scratch_dir:
+        compare_baseline(root, report)
     after = src.stat()
     if (after.st_ino, after.st_size, after.st_mtime_ns) != (
         stat.st_ino,
@@ -325,7 +419,14 @@ def main():
     mode.add_argument("--days", type=int, default=1)
     mode.add_argument("--cache-only", action="store_true")
     parser.add_argument("--waterways", action="store_true")
+    parser.add_argument(
+        "--scratch-dir", type=Path, help="Другая ФС для временной Planet, резерв 30 ГиБ"
+    )
     args = parser.parse_args()
+    if args.scratch_dir:
+        if args.cache_only:
+            parser.error("--scratch-dir нельзя использовать с --cache-only")
+        args.scratch_dir = args.scratch_dir.resolve()
     if (
         not re.fullmatch(r"[0-9]{6}", args.snapshot)
         or not 1 <= args.days <= 60
@@ -349,6 +450,9 @@ def main():
         folder = Path(tempfile.mkdtemp(dir=root, prefix=f"{args.snapshot}-"))
         report = {
             "metrics": {},
+            "scratch_dir": str(args.scratch_dir) if args.scratch_dir else None,
+            "reserve_bytes": RESERVE if args.scratch_dir else 0,
+            "work_dir": str(work),
             "cache_only": args.cache_only,
             "status": "running",
             "script_sha256": checksum(Path(__file__)),
@@ -359,6 +463,10 @@ def main():
         print(path, flush=True)
         path.write_text(json.dumps(report))
         try:
+            if args.scratch_dir:
+                check_storage(
+                    folder, args.scratch_dir, src.stat().st_size, args.waterways
+                )
             execute(src, root, args, folder, report)
             report["status"] = "cached" if args.cache_only else "tested"
         except Exception as exc:

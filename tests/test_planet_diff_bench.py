@@ -46,6 +46,60 @@ class DailyBench(unittest.TestCase):
                 b.changes(Path(tmp), 5200)
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_refuse_same_filesystem(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            self.assertRaisesRegex(ValueError, "другую файловую"),
+        ):
+            b.check_storage(Path(tmp), Path(tmp), 1, True)
+
+    def test_space_guard(self):
+        with patch.object(b.shutil, "disk_usage") as usage:
+            usage.return_value.free = b.RESERVE + b.GIB
+            with self.assertRaises(ValueError):
+                b.limited_writer(Path("/var/tmp"))
+            with tempfile.TemporaryDirectory() as tmp, self.assertRaises(ValueError):
+                b.measure(
+                    [sys.executable, "-c", "import time; time.sleep(20)"],
+                    Path(tmp) / "log",
+                    {},
+                    "test",
+                    Path(tmp),
+                )
+
+    def test_abort_while_writing(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(b.shutil, "disk_usage") as usage,
+        ):
+            before = unittest.mock.Mock(free=b.RESERVE + b.MARGIN + b.GIB)
+            low = unittest.mock.Mock(free=b.RESERVE + b.GIB)
+            usage.side_effect = [before, low]
+            with self.assertRaisesRegex(ValueError, "свободно"):
+                b.measure(
+                    [sys.executable, "-c", "import time; time.sleep(20)"],
+                    Path(tmp) / "log",
+                    {},
+                    "test",
+                    Path(tmp),
+                )
+
+    def test_skip_wrong_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "prior").mkdir()
+            data = {
+                "md5": "abc",
+                "osmium": "1",
+                "status": "tested",
+                "metrics": {"apply": {"seconds": 10}},
+                "files": [{"sequence": 1, "sha256": "old"}],
+            }
+            (root / "prior/report.json").write_text(json.dumps(data))
+            data["files"][0]["sha256"] = "changed"
+            b.compare_baseline(root, data)
+            self.assertNotIn("comparison", data)
+
     @unittest.skipUnless(shutil.which("osmium"), "requires osmium-tool")
     def test_osmium(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -105,3 +159,43 @@ open(sys.argv[-1],"wb").write(gzip.compress(data))""",
                 self.assertTrue(b.changes(work / "planet-diffs/daily", 5200)[1])
                 self.assertEqual(b.checksum(src), before)
                 self.assertFalse(list((work / "planet-diffs").rglob("*.pbf")))
+
+                if (
+                    not Path("/dev/shm").is_dir()
+                    or Path("/dev/shm").stat().st_dev == work.stat().st_dev
+                ):
+                    return
+                with (
+                    tempfile.TemporaryDirectory(dir="/dev/shm") as other,
+                    patch.object(b, "RESERVE", 1024),
+                    patch.object(b, "MARGIN", 1024),
+                    patch.object(
+                        sys,
+                        "argv",
+                        ["bench", "--work", tmp, "--waterways", "--scratch-dir", other],
+                    ),
+                ):
+                    calls = []
+                    real = b.measure
+
+                    def trace(cmd, *a, **kw):
+                        calls.append(cmd)
+                        return real(cmd, *a, **kw)
+
+                    with patch.object(b, "measure", trace):
+                        b.main()
+                    self.assertTrue(calls[0][-1].is_relative_to(other))
+                    self.assertEqual(calls[1][-1], calls[0][-1])
+                    self.assertEqual(calls[2][2], calls[0][-1])
+                    self.assertTrue(calls[2][-1].is_relative_to(work))
+                    self.assertFalse(list(Path(other).iterdir()))
+                    self.assertFalse(list((work / "planet-diffs").rglob("*.pbf")))
+                    second = next(
+                        p
+                        for p in (work / "planet-diffs").glob("*/report.json")
+                        if p != report
+                    )
+                    result = json.loads(second.read_text())
+                    self.assertEqual(result["comparison"]["baseline"], str(report))
+                    self.assertEqual(result["download_bytes"], 0)
+                    self.assertEqual(b.checksum(src), before)
