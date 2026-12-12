@@ -15,6 +15,7 @@ if ! grep -Fq 'bytes=$body_bytes_sent' "$cfg"; then
     exit 1
   fi
 fi
+install -D -m 644 ../../web/tile_stats.py /usr/local/lib/river-range/tile_stats.py
 install -D -m 644 edge_stats.py /usr/local/lib/river-range/edge_stats.py
 install -m 644 river-range-stats.service /etc/systemd/system/
 systemctl daemon-reload

@@ -2,6 +2,7 @@
 """Indexed river tiles for LAN previews and the loopback production service."""
 import argparse
 from collections import deque
+from concurrent.futures import Future
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -14,6 +15,11 @@ import time
 import tempfile
 from threading import BoundedSemaphore, Event, Lock, Thread
 from urllib.parse import urlsplit
+
+if __package__:
+    from .tile_stats import Day
+else:
+    from tile_stats import Day
 
 TILE = re.compile(r"/river-tiles/([a-z0-9][a-z0-9-]{0,63})/(\d{1,2})/(\d{1,4})/(\d{1,4})\.mvt")
 MAX_BYTES = 2 * 1024 * 1024
@@ -37,7 +43,9 @@ class Tiles:
         self.stats_lock = Lock()
         self.stats = dict(active=0, hit=0, miss=0, outside=0, failed=0)
         self.active_tiles = set()
-        self.locks = [Lock() for _ in range(128)]
+        self.pending = {}
+        self.errors = deque(maxlen=6)
+        self.stats.update(waiting=0, joined=0, shared=0, retries=0)
         self.release = {}
         for db in store.glob("*.gpkg"):
             path = root / "river-tiles" / db.stem / "manifest.json"
@@ -50,20 +58,26 @@ class Tiles:
 
     def status(self):
         with self.stats_lock:
-            return {"enabled": True, **self.stats, "building": sorted(self.active_tiles)}
+            return {"enabled": True, **self.stats, "building": sorted(self.active_tiles),
+                    "last_errors": list(self.errors)}
 
-    def get(self, release, z, x, y):
+    def get(self, release, z, x, y, *, background=False):
         try:
-            data, label = self.get_cached(release, z, x, y)
-        except (OSError, subprocess.SubprocessError):
+            data, label = self.get_cached(release, z, x, y, background=background)
+        except (OSError, subprocess.SubprocessError) as err:
             with self.stats_lock:
                 self.stats["failed"] += 1
+                reason = "Таймаут GDAL" if isinstance(err,subprocess.TimeoutExpired) else str(err)
+                if isinstance(err,subprocess.CalledProcessError):
+                    reason = f"GDAL {err.returncode}: " + (err.stderr or b"").decode(errors="replace")[-140:]
+                self.errors.appendleft(dict(at=time.time(),tile=f"{release}/{z}/{x}/{y}",
+                                            reason=reason[:180]))
             raise
         with self.stats_lock:
             self.stats[label.lower()] += 1
         return data, label
 
-    def get_cached(self, release, z, x, y):
+    def get_cached(self, release, z, x, y, *, background=False):
         meta = self.release[release]
         coords = envelope(z, x, y)
         w, s, e, n = meta["bounds"]
@@ -72,39 +86,74 @@ class Tiles:
         target = self.cache / release / str(z) / str(x) / (str(y) + ".mvt")
         if target.is_file():
             return target.read_bytes(), "HIT"
-        lock = self.locks[hash(target) % len(self.locks)]
-        if not lock.acquire(timeout=12):
-            raise TimeoutError("Очередь тайла")
+        key = f"{release}/{z}/{x}/{y}"
+        with self.stats_lock:
+            future = self.pending.get(key)
+            owner = future is None
+            if owner:
+                self.pending[key] = future = Future()
+            else:
+                self.stats["joined"] += 1
+        if not owner:
+            try:
+                return future.result(timeout=32), "SHARED"
+            except TimeoutError as err:
+                if future.done():
+                    raise
+                raise TimeoutError("Ожидание общего тайла") from err
+            finally:
+                with self.stats_lock:
+                    self.stats["joined"] -= 1
         try:
             if target.is_file():
-                return target.read_bytes(), "HIT"
+                data, label = target.read_bytes(), "HIT"
+            else:
+                data = self.render(key,target,release,z,x,y,coords,meta["layers"],background)
+                label = "MISS"
+            future.set_result(data)
+            return data, label
+        except BaseException as err:
+            future.set_exception(err)
+            raise
+        finally:
+            with self.stats_lock:
+                self.pending.pop(key)
+
+    def render(self, key, target, release, z, x, y, coords, layers, background):
+        # Queue and GDAL together must finish before the 35 s Nginx timeout.
+        with self.stats_lock:
+            self.stats["waiting"] += 1
+        try:
             if not self.workers.acquire(timeout=12):
-                raise TimeoutError("Очередь построения")
-            key = f"{release}/{z}/{x}/{y}"
+                with self.stats_lock:
+                    self.stats["retries"] += 1
+                if not self.workers.acquire(timeout=5):
+                    raise TimeoutError("Очередь построения, 17 с")
+        finally:
+            with self.stats_lock:
+                self.stats["waiting"] -= 1
+        try:
             with self.stats_lock:
                 self.stats["active"] += 1
                 self.active_tiles.add(key)
-            try:
-                data = self.build(release, z, x, y, coords, meta["layers"])
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
-                    temp = Path(f.name)
-                    try:
-                        f.write(data)
-                        f.close()
-                        temp.replace(target)
-                    finally:
-                        temp.unlink(missing_ok=True)
-                return data, "MISS"
-            finally:
-                with self.stats_lock:
-                    self.stats["active"] -= 1
-                    self.active_tiles.discard(key)
-                self.workers.release()
+            data = self.build(release,z,x,y,coords,layers,background=background)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+                temp = Path(f.name)
+                try:
+                    f.write(data)
+                    f.close()
+                    temp.replace(target)
+                finally:
+                    temp.unlink(missing_ok=True)
+            return data
         finally:
-            lock.release()
+            with self.stats_lock:
+                self.stats["active"] -= 1
+                self.active_tiles.discard(key)
+            self.workers.release()
 
-    def build(self, release, z, x, y, coords, layers):
+    def build(self, release, z, x, y, coords, layers, *, background=False):
         active = [key for key in ("main", "tributaries", "details")
                   if key in layers and layers[key] <= z]
         if not active:
@@ -114,7 +163,8 @@ class Tiles:
             dest = Path(directory) / "mvt"
             config = json.dumps({key: {"minzoom": z, "maxzoom": z} for key in active})
             subprocess.run(
-                ["ogr2ogr", "-q", "-f", "MVT", str(dest), str(self.store / (release + ".gpkg")),
+                [*(["nice","-n","15","ionice","-c","3"] if background else []),
+                 "ogr2ogr", "-q", "-f", "MVT", str(dest), str(self.store / (release + ".gpkg")),
                  *active, "-spat", *box, "-clipsrc", *box,
                  "-dsco", "FORMAT=DIRECTORY", "-dsco", "TILE_EXTENSION=mvt",
                  "-dsco", "COMPRESS=NO", "-dsco", f"MINZOOM={z}", "-dsco", f"MAXZOOM={z}",
@@ -146,8 +196,16 @@ class Handler(SimpleHTTPRequestHandler):
             if not 1 <= size <= 512:
                 raise ValueError
             values = json.loads(self.rfile.read(size))
-            if (not isinstance(values,dict)
-                    or set(values) != {"hits","total","mean_ms","errors","cache","saved"}
+            if not isinstance(values,dict):
+                raise ValueError
+            daily = values.pop("day",None)
+            if daily is not None and (not isinstance(daily,dict)
+                    or set(daily)!={"total","hits","errors","saved"}
+                    or any(type(v) is not int or not -1<=v<=2**60 for v in daily.values())
+                    or not 0<=daily["hits"]<=daily["total"]
+                    or not 0<=daily["errors"]<=daily["total"]):
+                raise ValueError
+            if (set(values) != {"hits","total","mean_ms","errors","cache","saved"}
                     or any(type(v) is not int or not -1 <= v <= 2**60 for v in values.values())
                     or not 0 <= values["hits"] <= values["total"]
                     or not 0 <= values["errors"] <= values["total"] or values["mean_ms"] < 0):
@@ -155,7 +213,7 @@ class Handler(SimpleHTTPRequestHandler):
         except ValueError:
             return self.send_error(400)
         with self.server.telemetry_lock:
-            self.server.edge = dict(values, received=time.time())
+            self.server.edge = dict(values, received=time.time(), day=daily)
         self.send_response(204)
         self.end_headers()
 
@@ -178,13 +236,22 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlsplit(self.path).path
         if not TILE.fullmatch(path):
             return self.respond_inner(head)
+        self.warm = (self.client_address[0]=="127.0.0.1" and self.headers.get("X-RR-Warm")=="1"
+                     and self.headers.get("Host")=="127.0.0.1:18776")
+        if self.warm:
+            stats = self.server.tiles.status()
+            if stats["active"] or stats["waiting"]:
+                self.send_response(429)
+                self.send_header("Retry-After","1")
+                self.end_headers()
+                return
         token = self.server.begin_request(path, head)
         self.tile_code = None
         self.tile_result = None
         try:
             return self.respond_inner(head)
         finally:
-            self.server.end_request(token, self.tile_code, self.tile_result)
+            self.server.end_request(token, self.tile_code, self.tile_result, self.warm)
 
     def respond_inner(self, head):
         match = TILE.fullmatch(urlsplit(self.path).path)
@@ -206,7 +273,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.send_error(404)
                 data, status = cached.read_bytes(), "HIT"
             else:
-                data, status = self.server.tiles.get(release, z, x, y)
+                data, status = self.server.tiles.get(release, z, x, y, background=self.warm)
         except (OSError, subprocess.SubprocessError) as err:
             self.log_error("Tile unavailable: %s", err)
             self.send_response(503)
@@ -235,6 +302,7 @@ class PreviewServer(ThreadingHTTPServer):
         self.sequence = 0
         self.edge = {}
         self.minute = deque(maxlen=60000)
+        self.day = Day()
         super().__init__(*args, **kwargs)
 
     def begin_request(self, path, head):
@@ -243,9 +311,12 @@ class PreviewServer(ThreadingHTTPServer):
             self.requests[self.sequence] = (path, head, time.monotonic())
             return self.sequence
 
-    def end_request(self, token, code, outcome):
+    def end_request(self, token, code, outcome, warm=False):
         with self.telemetry_lock:
             path, head, start = self.requests.pop(token)
+            if warm:
+                return
+            self.day.add(time.time(),outcome=="HIT",(code or 500)>=400)
             self.minute.append((time.monotonic(), time.monotonic()-start, code or 500, outcome))
             self.recent.appendleft({"tile": path, "method": "HEAD" if head else "GET",
                                     "seconds": round(time.monotonic()-start, 3),
@@ -264,16 +335,20 @@ class PreviewServer(ThreadingHTTPServer):
                           hits=sum(v[3]=="HIT" for v in self.minute),
                           mean_ms=round(sum(v[1] for v in self.minute)*1000/max(1,len(self.minute))))
             edge = self.edge
+            day = self.day.snapshot(time.time())
         return {"timestamp": time.time(), "port": self.server_port, **self.tiles.status(),
-                "requests": active, "recent": recent, "minute": minute, "edge": edge}
+                "requests": active, "recent": recent, "minute": minute, "edge": edge, "day": day}
 
     def serve_forever(self, poll_interval=.5):
         stop = Event()
+        self.day = Day(self.tiles.store/"tile-day.json")
 
         def report():
             path = self.tiles.store / "monitor.json"
             while not stop.is_set():
                 try:
+                    with self.telemetry_lock:
+                        self.day.persist(time.time())
                     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
                         temp = Path(f.name)
                         try:
@@ -293,11 +368,19 @@ class PreviewServer(ThreadingHTTPServer):
         finally:
             stop.set()
             reporter.join(timeout=2)
+            with self.telemetry_lock:
+                self.day.persist(time.time(),force=True)
 
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
+            try:
+                request.settimeout(.2)
+                request.sendall(b"HTTP/1.0 503 Busy\r\nRetry-After: 2\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
             return
         try:
             super().process_request(request, address)

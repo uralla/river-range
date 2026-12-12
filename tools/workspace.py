@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """One-time migration of the audited Volga pilot. No wildcard deletion."""
 import argparse
+from contextlib import closing
+import sqlite3
 import fcntl
 import json
 import os
@@ -38,6 +40,65 @@ CANDIDATES = (OLD, BASE, "russia-extract.k1IV95", "russia-streams.JtBRhK",
     "releases/russia-lev08-first", "releases/russia-waterways-basins-lev08")
 HOLD = ".retired-volga-8rqb1d"
 HTTP = build_opener(ProxyHandler({}))
+
+
+QA = "map-http/qa-russia-full-20261211"
+OLD_OSM = "russia-waterways.gpkg"
+OLD_TILES = (
+    QA+"/river-tiles", QA+"/ctx-evx6fqlc", QA+"/ctx-3xrrf5rl",
+    "map-http/qa-russia-20261211/river-tiles",
+    "map-http/river-tiles/continuity-20261210-081550",
+    "map-http/river-tiles/quality-20261210-084432-09v6zi",
+    "map-http/river-tiles/baseline-20261210-080458",
+    "map-http/river-tiles/belaya-scales-20261210-102454",
+    "map-http/river-tiles/belaya-scales-20261210-093004",
+    OLD_OSM,
+)
+
+
+def waterways(path):
+    safe(path)
+    for suffix in ("-shm","-wal","-journal"):
+        require(not Path(str(path)+suffix).exists(),f"База открыта: {path}")
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as db:
+        layers = db.execute("SELECT table_name FROM gpkg_contents").fetchall()
+        require(layers==[("waterways",)],f"Другой состав слоёв: {path}")
+        columns = [(row[1],row[2]) for row in db.execute("PRAGMA table_info(waterways)")]
+        return columns,db.execute("SELECT COUNT(*) FROM waterways").fetchone()[0]
+
+
+def check_old_file(path):
+    current = WORK/"data/osm/waterways.gpkg"
+    before, n = waterways(path)
+    after, m = waterways(current)
+    require(before==after and (n,m)==(1412135,1412576)
+            and path.stat().st_mtime < current.stat().st_mtime, "Изменились извлечения OSM")
+    print(f"Старая версия OSM ({n} линий), рабочая версия ({m} линий). Содержимое различается.")
+
+
+def check_tiles(paths):
+    http = WORK/"current/http"
+    ctx = check(WORK/"current")
+    require(ctx=="ctx-5qr6d70p",f"Контекст изменился: {ctx}")
+    for name in (ctx,"relief-tiles","qa-context.json","relief-tiles.json"):
+        require((http/name).resolve(strict=True)==(WORK/QA/name).resolve(strict=True),name)
+    for path in paths:
+        if path.name==OLD_OSM:
+            check_old_file(path)
+            continue
+        require(path.is_dir(),path)
+        for parent,dirs,files in os.walk(path, onerror=raise_error):
+            for d in dirs:
+                p=Path(parent)/d
+                require(not p.is_symlink() and not p.is_mount(),p)
+            for name in files:
+                p=Path(parent)/name
+                require(p.is_file() and not p.is_symlink() and
+                        (p.suffix==".mvt" or name in ("manifest.json","metadata.json","audit.geojson")),p)
+
+
+def raise_error(err):
+    raise err
 
 
 def require(ok, message):
@@ -142,6 +203,9 @@ def ids(paths):
 
 def candidates():
     paths = [safe(WORK/s) for s in CANDIDATES if (WORK/s).exists()]
+    if CANDIDATES is OLD_TILES:
+        check_tiles(paths)
+        return paths
     duplicate = WORK/"russia-waterways.gpkg"
     if duplicate.is_file() and (WORK/"data/osm/waterways.gpkg").exists():
         if subprocess.run(["cmp", "-s", duplicate, WORK/"data/osm/waterways.gpkg"]).returncode == 0:
@@ -248,10 +312,7 @@ def check_references(paths):
             for path in paths:
                 require(str(path) not in text, f"Осталась зависимость {cfg} → {path}")
 
-    def fail(err):
-        raise err
-
-    for parent, dirs, files in os.walk(WORK, onerror=fail):
+    for parent, dirs, files in os.walk(WORK, onerror=raise_error):
         base = Path(parent)
         dirs[:] = [d for d in dirs if base/d not in paths and d != HOLD]
         for name in dirs+files:
@@ -337,7 +398,8 @@ def restore():
 
 def finish():
     root = WORK/HOLD
-    for p in ("planet-diffs/daily","planet-diffs","releases"):
+    parents = {parent for item in CANDIDATES for parent in Path(item).parents if parent!=Path(".")}
+    for p in sorted(parents,key=lambda path:len(path.parts),reverse=True):
         if (root/p).is_dir():
             (root/p).rmdir()
     (root/"manifest.json").unlink()
@@ -355,6 +417,9 @@ def purge():
         return
     verify()
     require(items==held(),"Карантин изменился")
+    if CANDIDATES is OLD_TILES:
+        check_tiles([src for src,_ in items])
+        check_references([src for src,_ in items]+[dst for _,dst in items])
     for path,_ in items:
         subprocess.run(["rm", "-rf", "--one-file-system", "--", path], check=True)
     finish()
@@ -364,7 +429,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", nargs="?", default="plan",
                         choices=("plan","prepare","verify","retire","restore","rollback","purge"))
-    action = parser.parse_args().action
+    global CANDIDATES,HOLD
+    parser.add_argument("--legacy-tiles",action="store_true",help="Отдельный карантин старых карт России")
+    args = parser.parse_args()
+    action = args.action
+    if args.legacy_tiles:
+        if action not in ("plan","retire","restore","purge"):
+            parser.error("Допустимы plan, retire, restore, purge")
+        CANDIDATES = OLD_TILES
+        HOLD = ".retired-map-20261212"
     require(WORK.is_dir() and Path("/mnt/nod").is_mount() and os.getuid()!=0, "Нужен uralla на NOD")
     if action == "plan":
         print("Активная карта",active(), "→",active().resolve())
@@ -393,5 +466,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as err:
+    except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error, subprocess.SubprocessError) as err:
         sys.exit(f"Остановлено: {err}")

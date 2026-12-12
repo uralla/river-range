@@ -26,6 +26,7 @@ for release in volga-base volga-channels; do
 done
 test -s "$result/http/qa-context.json"
 test -s "$result/http/relief-tiles.json"
+/usr/bin/python3 -u web/warm.py --candidate "$result"
 if [[ $1 == full ]]; then
     mkdir "$result/source"
     mv "$src"/{basin,coarse,fine,compare.geojson} "$result/source/"

@@ -1,11 +1,20 @@
-"""Aggregate only the last minute of River Range tile traffic on exje."""
+"""Aggregate the last minute and 24 hours of River Range tile traffic on exje."""
 from datetime import datetime
 import json
+import os
+import sys
+from collections import deque
 from pathlib import Path
 import re
 import subprocess
 import time
 from urllib.request import build_opener, ProxyHandler, Request
+
+if __package__:
+    from web.tile_stats import Day
+else:
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from tile_stats import Day
 
 LOG = Path("/var/log/nginx/river-range-cache.log")
 CACHE = Path("/var/cache/nginx/river-range")
@@ -13,41 +22,74 @@ LINE = re.compile(r'^(\S+) "(?:GET|HEAD) /river-range/[^"]+\.(?:mvt|png|webp)" (
                   r'cache=(\S+) origin=\S+ seconds=([\d.]+)(?: bytes=(\d+))?$')
 
 
-def summarize(lines, now):
-    total = hits = errors = saved = 0
-    elapsed = 0.0
-    for line in lines:
-        match = LINE.fullmatch(line.strip())
-        if not match:
-            continue
-        stamp, code, cache, seconds, size = match.groups()
-        try:
-            age = now - datetime.fromisoformat(stamp).timestamp()
-            duration = float(seconds)
-        except (ValueError, OverflowError):
-            continue
-        if not 0 <= age < 60:
-            continue
-        total += 1
-        errors += int(code) >= 400
-        elapsed += duration
-        if cache == "HIT":
-            hits += 1
-            if size is None or saved < 0:
-                saved = -1
-            else:
-                saved += int(size)
-    return dict(total=total, hits=hits, errors=errors,
-                mean_ms=round(elapsed*1000/max(total,1)), saved=saved)
+def parse(line,now):
+    match=LINE.fullmatch(line.strip())
+    if not match:
+        return None
+    stamp,code,cache,seconds,size=match.groups()
+    try:
+        when=datetime.fromisoformat(stamp).timestamp()
+        latency=float(seconds)
+    except (ValueError,OverflowError,OSError):
+        return None
+    if 0<=now-when<86400:
+        return when,latency,cache=="HIT",int(code)>=400,int(size) if size else -1
 
 
-def recent(path):
-    with path.open("rb") as f:
-        f.seek(max(0, f.seek(0, 2)-4*1024**2))
-        return f.read().decode(errors="replace").splitlines()
+def totals(rows):
+    hits=[r[4] for r in rows if r[2]]
+    return dict(total=len(rows),hits=len(hits),errors=sum(r[3] for r in rows),
+                mean_ms=round(sum(r[1] for r in rows)*1000/max(1,len(rows))),
+                saved=-1 if -1 in hits else sum(hits))
+
+
+def summarize(lines,now):
+    return totals([row for line in lines if (row:=parse(line,now)) and now-row[0]<60])
+
+
+class LogWindow:
+    """Read each completed line once, following Debian log rotation by inode."""
+    def __init__(self,path):
+        self.path=path
+        self.day=Day()
+        self.fd=None
+        self.recent=deque()
+
+    def consume(self,f,now):
+        while True:
+            pos=f.tell()
+            line=f.readline()
+            if not line.endswith(b"\n"):
+                f.seek(pos)
+                break
+            row=parse(line.decode(errors="replace"),now)
+            if row:
+                when,_,hit,error,size=row
+                self.day.add(when,hit,error,size)
+                if now-when<60:
+                    self.recent.append(row)
+
+    def sample(self,now):
+        if self.fd is None:
+            rotated=self.path.with_suffix(".log.1")
+            if rotated.is_file() and now-rotated.stat().st_mtime<86400:
+                with rotated.open("rb") as f:
+                    self.consume(f,now)
+            self.fd=self.path.open("rb")
+        st=self.path.stat()
+        if st.st_ino!=os.fstat(self.fd.fileno()).st_ino:
+            self.consume(self.fd,now)
+            self.fd.close()
+            self.fd=self.path.open("rb")
+        elif st.st_size<self.fd.tell():
+            self.fd.seek(0)
+        self.consume(self.fd,now)
+        self.recent=deque(row for row in self.recent if 0<=now-row[0]<60)
+        return dict(totals(self.recent),day=self.day.snapshot(now))
 
 
 def main():
+    window=LogWindow(LOG)
     size = -1
     next_scan = 0
     opener = build_opener(ProxyHandler({}))
@@ -58,11 +100,7 @@ def main():
                 size = int(result.stdout.split()[0]) if not result.returncode else -1
                 next_scan = time.monotonic()+600
             now = time.time()
-            rows = recent(LOG)
-            rotated = LOG.with_suffix(".log.1")
-            if rotated.exists() and now - rotated.stat().st_mtime < 65:
-                rows.extend(recent(rotated))
-            data = dict(summarize(rows,now), cache=size)
+            data = dict(window.sample(now),cache=size)
             request = Request("http://127.0.0.1:18084/_rr_stats", data=json.dumps(data).encode(),
                               headers={"Content-Type":"application/json"})
             with opener.open(request,timeout=4) as response:

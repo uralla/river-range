@@ -43,7 +43,12 @@ PAGES = {
         "11": ("Обслуживание","maintenance"), "12": ("Диагностика","logs"),
     }),
     "processes": ("ПРОЦЕССЫ", {"1": ("Снимок", rr("monitor","--mode","processes","--once"))}),
-    "tiles": ("ТАЙЛЫ", {"1": ("Проверить карту", maintenance("verify"))}),
+    "tiles": ("ТАЙЛЫ", {
+        "1": ("Проверить карту", maintenance("verify")),
+        "2": ("Подготовить z6–8", ("bash","deploy/warm-volga.sh")),
+        "3": ("Остановить подготовку", ("bash","deploy/warm-volga.sh","stop")),
+        "4": ("Журнал подготовки", ("journalctl","--user","-u","river-range-warm.service","-n","25","--no-pager")),
+    }),
     "map": ("КАРТА", service(MAP)), "tunnel": ("SSH-ТУННЕЛЬ", service(TUNNEL)),
     "osm": ("ИСТОЧНИКИ", {
         "1": ("Снимки и размеры",("sources",)),
@@ -78,11 +83,15 @@ PAGES = {
         "3": ("Остановить очередь",rr("server","stop")), "4": ("Добавить Россию",rr("server","submit","rivers")),
         "5": ("Добавить рельеф",rr("server","submit","relief")),
     }),
-    "maintenance": ("ОБСЛУЖИВАНИЕ", {
+    "maintenance": ("ОБСЛУЖИВАНИЕ", {**{
         str(i): (label,maintenance(action)) for i,(label,action) in enumerate((
             ("Инвентаризация","plan"),("Перенос Волги","prepare"),("Проверка","verify"),
             ("В карантин","retire"),("Вернуть из карантина","restore"),
-            ("Откат карты","rollback"),("Удалить карантин","purge")),1)
+            ("Откат карты","rollback"),("Удалить карантин","purge")),1)},
+        "8": ("План старых карт", maintenance("plan")+("--legacy-tiles",)),
+        "9": ("Старые карты в карантин", maintenance("retire")+("--legacy-tiles",)),
+        "10": ("Вернуть старые карты", maintenance("restore")+("--legacy-tiles",)),
+        "11": ("Удалить старые карты", maintenance("purge")+("--legacy-tiles",)),
     }),
     "logs": ("ДИАГНОСТИКА", {
         "1": ("Проверка окружения",rr("doctor")), "2": ("Настроить окружение",("bash","deploy/install-local.sh")),
@@ -117,7 +126,7 @@ def execute(config, work, command):
         else:
             command = (str(ROOT/"rrctl"),"--config",str(config),*command[1:])
     if (cmd in ("systemd-run","systemctl","bash") or
-            cmd=="/usr/bin/python3" and command[-1] not in ("plan","verify","purge") or
+            cmd=="/usr/bin/python3" and command[3] not in ("plan","verify","purge") or
             cmd=="rrctl" and any(v in command for v in ("run","start","stop","submit","publish-relief"))):
         print(" ".join(command))
         if input("Выполнить? [да/нет] ").strip().lower() not in ("да","yes"):

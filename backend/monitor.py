@@ -14,7 +14,7 @@ import time
 UNITS = ("river-range-map.service", "river-range-tunnel.service", "river-range-volga-build.service", "river-range-preview-jobs.service",
          "river-range-planet-download.service", "river-range-audit.service",
          "river-range-local-rivers.service", "river-range-local-relief.service",
-         "river-range-schedule.service")
+         "river-range-schedule.service", "river-range-warm.service")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 STATS = {}
 SYSTEM_UNITS = ("river-range-planet-west.service", "river-range-russia-streams.service", "river-range-relief.service")
@@ -105,6 +105,14 @@ def minute(label, values):
             f"{values['mean_ms']} мс · ошибок {values['errors']}")
 
 
+def daily(label,data,edge=False):
+    total = data["total"]
+    ratio = f'{100*data["hits"]/total:.1f}%' if total else "—"
+    size = " · "+human(data["saved"]) if edge and data["saved"]>=0 else ""
+    return (f'  24 ч · {label} · {total} запросов · HIT {data["hits"]} ({ratio})'
+            f' · ошибок {data["errors"]}{size}')
+
+
 def tile_rows(work):
     rows = ["КАРТА / ТАЙЛЫ  ·  uralla.ru/river-range/"]
     for folder, info, live in records(work):
@@ -115,6 +123,9 @@ def tile_rows(work):
             return rows
         rows.append(f"  Запросов {len(info['requests'])} · строится {info['active']} · с запуска "
                     f"HIT {info['hit']} MISS {info['miss']} ошибок {info['failed']}")
+        if "waiting" in info:
+            rows.append(f"  Очередь {info['waiting']} · ждут тот же тайл {info['joined']} · "
+                        f"объединено {info['shared']} · повторов {info['retries']}")
         if info.get("minute"):
             rows.append(minute("exje-bkp",info["minute"]))
         edge = info.get("edge",{})
@@ -126,6 +137,22 @@ def tile_rows(work):
             rows.append(f"  Nginx {cache} · выдано из HIT за минуту {saved} · отчёт {age:.0f} с назад")
         else:
             rows.append("  exje · нет свежих метрик Nginx")
+        if info.get("day"):
+            rows.append(daily("exje-bkp",info["day"]))
+        if 0<=age<75 and edge.get("day"):
+            rows.append(daily("exje",edge["day"],True))
+        warm = read(folder/"index/warm.json")
+        if warm:
+            state = {"running":"подготовка", "failed":"ошибка", "stopped":"остановлено",
+                     "complete":"готово"}.get(warm.get("state"),"—")
+            if warm.get("state")=="running" and time.time()-warm.get("timestamp",0)>120:
+                state = "нет свежих данных"
+            rows.append(f"  z6–8 · {state} · {warm.get('done')}/{warm.get('total')} · {warm.get('tile','')}")
+            if warm.get("error"):
+                rows.append("  Последняя ошибка подготовки: "+warm["error"])
+        for err in info.get("last_errors",[])[:4]:
+            rows.append(f"  Последняя ошибка {datetime.fromtimestamp(err['at']):%H:%M:%S} "
+                        f"{err['tile']} · {err['reason']}")
         count, n = files(folder/"index/cache")
         pre, p = files(folder/"http/river-tiles")
         rows.append(f"  Локально · готовые {pre} / {human(p)} · кэш {count} / {human(n)}")
@@ -300,7 +327,7 @@ def view(work, unit, seen=None, mode="main"):
         output.append("  Последняя ошибка в журнале: " + causes[-1])
     output += queue_rows(work)
     if mode != "processes":
-        output += tile_rows(work)[:6]
+        output += tile_rows(work)[:7]
     else:
         output += sources(work)
     output += ["", f"ЖУРНАЛ {unit}", *(lines[-8:] or [journal_err or "Нет записей"])]
