@@ -11,10 +11,10 @@ import time
 from urllib.request import build_opener, ProxyHandler, Request
 
 if __package__:
-    from web.tile_stats import Day
+    from web.tile_stats import Day, codes
 else:
     sys.path.insert(0,str(Path(__file__).resolve().parent))
-    from tile_stats import Day
+    from tile_stats import Day, codes
 
 LOG = Path("/var/log/nginx/river-range-cache.log")
 CACHE = Path("/var/cache/nginx/river-range")
@@ -33,12 +33,12 @@ def parse(line,now):
     except (ValueError,OverflowError,OSError):
         return None
     if 0<=now-when<86400:
-        return when,latency,cache=="HIT",int(code)>=400,int(size) if size else -1
+        return when,latency,cache=="HIT",int(code),int(size) if size else -1
 
 
 def totals(rows):
     hits=[r[4] for r in rows if r[2]]
-    return dict(total=len(rows),hits=len(hits),errors=sum(r[3] for r in rows),
+    return dict(total=len(rows),hits=len(hits),errors=sum(r[3]>=400 for r in rows),
                 mean_ms=round(sum(r[1] for r in rows)*1000/max(1,len(rows))),
                 saved=-1 if -1 in hits else sum(hits))
 
@@ -64,8 +64,8 @@ class LogWindow:
                 break
             row=parse(line.decode(errors="replace"),now)
             if row:
-                when,_,hit,error,size=row
-                self.day.add(when,hit,error,size)
+                when,_,hit,code,size=row
+                self.day.add(when,hit,code>=400,size,code=code)
                 if now-when<60:
                     self.recent.append(row)
 
@@ -85,7 +85,7 @@ class LogWindow:
             self.fd.seek(0)
         self.consume(self.fd,now)
         self.recent=deque(row for row in self.recent if 0<=now-row[0]<60)
-        return dict(totals(self.recent),day=self.day.snapshot(now))
+        return dict(totals(self.recent),codes=codes(r[3] for r in self.recent),day=self.day.snapshot(now))
 
 
 def main():

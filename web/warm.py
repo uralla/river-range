@@ -76,6 +76,15 @@ def save(path, state):
     Path(f.name).replace(path)
 
 
+def progress(state, elapsed):
+    # Cached files discovered at startup must not inflate the rendering rate.
+    generated = state["done"] - state["existing"]
+    remaining = state["total"] - state["done"]
+    state["per_min"] = round(60*generated/elapsed,2) if elapsed>0 else 0
+    state["eta"] = (round(remaining*elapsed/generated)
+                    if generated>=3 and elapsed>0 and state["state"]=="running" else None)
+
+
 def run(folder, offline=False):
     run = folder.resolve(strict=True)
     store = run/"index"
@@ -89,20 +98,33 @@ def run(folder, offline=False):
             info = json.loads((store/"monitor.json").read_text())
             if info.get("port")!=18776 or time.time()-info["timestamp"]>10 or "waiting" not in info:
                 raise RuntimeError("Обновите и перезапустите river-range-map.service")
-        print("План z6–8",len(jobs),flush=True)
+        missing = [(name,z,x,y) for name,z,x,y in jobs
+                   if not (tiles.cache/f"{name}/{z}/{x}/{y}.mvt").is_file()]
+        state["existing"] = state["done"] = len(jobs)-len(missing)
+        start = time.monotonic()
+
+        def report():
+            progress(state,time.monotonic()-start)
+            save(status,state)
+
+        print("План z6–8",len(jobs),"осталось",len(missing),flush=True)
         try:
-            for name,z,x,y in jobs:
+            for name,z,x,y in missing:
                 path = f"{name}/{z}/{x}/{y}.mvt"
                 state["tile"] = path
                 target = tiles.cache/path
                 if target.is_file():
                     state["existing"]+=1
                 else:
-                    save(status,state)
+                    report()
                     if offline:
                         tiles.get(name,z,x,y,background=True)
                     else:
+                        heartbeat = time.monotonic()
                         while True:
+                            if time.monotonic()-heartbeat >= 10:
+                                report()
+                                heartbeat = time.monotonic()
                             if folder.resolve()!=run:
                                 raise RuntimeError("Сменился текущий выпуск")
                             if request_tile(path) is not False:
@@ -121,7 +143,7 @@ def run(folder, offline=False):
             state.update(state="failed",failed=1,error=str(err)[:180])
             raise
         finally:
-            save(status,state)
+            report()
             print(state,flush=True)
 
 

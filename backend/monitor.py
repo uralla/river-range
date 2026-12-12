@@ -97,12 +97,41 @@ def records(work):
         yield folder, info, live
 
 
+def breakdown(data):
+    names = {"401":"401 вход", "404":"404 нет файла", "499":"499 отмена",
+             "503":"503 недоступно", "4xx":"др. 4xx", "5xx":"др. 5xx", "unknown":"без кода"}
+    values = data.get("codes",{})
+    return " · ".join(f"{label} {values[k]}" for k,label in names.items() if values.get(k))
+
+
+def warm_rows(warm, now):
+    state = warm.get("state")
+    label = {"running":"подготовка", "failed":"ошибка", "stopped":"остановлено",
+             "complete":"готово"}.get(state,"—")
+    fresh = now-warm.get("timestamp",0) <= 120
+    if state=="running" and not fresh:
+        label = "нет свежих данных"
+    done,total = warm.get("done",0),warm.get("total",0)
+    percent = f"{100*done/total:.1f}%" if total else "—"
+    rows = [f"  z6–8 · {label} · {done}/{total} ({percent}) · {warm.get('tile','')}"]
+    if state=="running" and fresh and "per_min" in warm:
+        eta = warm.get("eta")
+        text = "сбор данных"
+        if eta is not None:
+            minutes,seconds = divmod(eta,60)
+            text = f"≈ {minutes//60}:{minutes%60:02}:{seconds:02}"
+        rows.append(f"  {warm['per_min']:.1f} тайлов/мин · осталось {text} · ранее готово {warm['existing']}")
+    if warm.get("error"):
+        rows.append("  Последняя ошибка подготовки: "+warm["error"])
+    return rows
+
+
 def minute(label, values):
     total = values["total"]
     hits = values["hits"]
     ratio = f"{100*hits/total:.0f}%" if total else "—"
     return (f"  {label} · {total}/мин · HIT {hits} ({ratio}) · "
-            f"{values['mean_ms']} мс · ошибок {values['errors']}")
+            f"{values['mean_ms']} мс · HTTP ≥400 {values['errors']}")
 
 
 def daily(label,data,edge=False):
@@ -110,7 +139,7 @@ def daily(label,data,edge=False):
     ratio = f'{100*data["hits"]/total:.1f}%' if total else "—"
     size = " · "+human(data["saved"]) if edge and data["saved"]>=0 else ""
     return (f'  24 ч · {label} · {total} запросов · HIT {data["hits"]} ({ratio})'
-            f' · ошибок {data["errors"]}{size}')
+            f' · HTTP ≥400 {data["errors"]}{size}')
 
 
 def tile_rows(work):
@@ -126,6 +155,8 @@ def tile_rows(work):
         if "waiting" in info:
             rows.append(f"  Очередь {info['waiting']} · ждут тот же тайл {info['joined']} · "
                         f"объединено {info['shared']} · повторов {info['retries']}")
+        if "http_refused" in info:
+            rows.append(f"  Отказы с запуска · лимит HTTP {info['http_refused']} · очередь полна {info['refused']}")
         if info.get("minute"):
             rows.append(minute("exje-bkp",info["minute"]))
         edge = info.get("edge",{})
@@ -143,13 +174,12 @@ def tile_rows(work):
             rows.append(daily("exje",edge["day"],True))
         warm = read(folder/"index/warm.json")
         if warm:
-            state = {"running":"подготовка", "failed":"ошибка", "stopped":"остановлено",
-                     "complete":"готово"}.get(warm.get("state"),"—")
-            if warm.get("state")=="running" and time.time()-warm.get("timestamp",0)>120:
-                state = "нет свежих данных"
-            rows.append(f"  z6–8 · {state} · {warm.get('done')}/{warm.get('total')} · {warm.get('tile','')}")
-            if warm.get("error"):
-                rows.append("  Последняя ошибка подготовки: "+warm["error"])
+            rows.extend(warm_rows(warm,time.time()))
+        for label,values in (("exje-bkp",info),("exje",edge if 0<=age<75 else {})):
+            for period,bucket in (("1 мин",values.get("minute",values)),("24 ч",values.get("day") or {})):
+                details=breakdown(bucket)
+                if details:
+                    rows.append(f"  {label} · {period} · {details}")
         for err in info.get("last_errors",[])[:4]:
             rows.append(f"  Последняя ошибка {datetime.fromtimestamp(err['at']):%H:%M:%S} "
                         f"{err['tile']} · {err['reason']}")
@@ -327,7 +357,7 @@ def view(work, unit, seen=None, mode="main"):
         output.append("  Последняя ошибка в журнале: " + causes[-1])
     output += queue_rows(work)
     if mode != "processes":
-        output += tile_rows(work)[:7]
+        output += tile_rows(work)[:8]
     else:
         output += sources(work)
     output += ["", f"ЖУРНАЛ {unit}", *(lines[-8:] or [journal_err or "Нет записей"])]

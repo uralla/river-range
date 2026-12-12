@@ -94,7 +94,7 @@ class Hybrid(unittest.TestCase):
             self.assertFalse(self.tiles.pending)
 
     def test_retry_error_and_recovery(self):
-        with patch.object(self.tiles.workers,"acquire",side_effect=[False,False]):
+        with patch.object(self.tiles.capacity,"wait_for",side_effect=[False,False]):
             with self.assertRaises(TimeoutError):
                 self.tiles.get("volga-base",*INCIDENT[0])
         stats=self.tiles.status()
