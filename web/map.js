@@ -423,7 +423,8 @@ async function start() {
     const recent = (latest.recent || []).filter(id => safeRelease.test(id));
     for (const id of new Set([latest.release, current.release, ...recent, ...extra])) {
       const caption = current.audit_kind === "rank-comparison" ? ({fine:"Суббассейны L08",coarse:"Крупные бассейны"})[id] : null;
-      control.add(new Option(caption || id, id, false, id === current.release));
+      const trialName = ({"volga-base":"Волга · до опыта","volga-channels":"Волга · разделение рукавов"})[id];
+      control.add(new Option(caption || trialName || id, id, false, id === current.release));
     }
     $("release-control").hidden = false;
     control.onchange = () => {
@@ -669,12 +670,13 @@ async function start() {
         lines.push(`Ранг целого участка в исходном выпуске: ${p.baseline_rank}`);
       } else {
         if (p.raw_index != null) lines.push(`Ранг до корректировок: ${p.raw_index}`);
-        if (p.progressive_status === "topology_review") lines.push("Спорный стык, цикл или рукав: исходный ранг сохранён для проверки.");
+        if (p.progressive_status === "topology_review") lines.push("Стык, цикл или рукав. Показан ранг целого участка.");
         if (p.progressive_status === "unavailable") lines.push("Не хватает надёжных данных для деления по порогам.");
       }
       if (p.upstream_unique_km != null) lines.push(`Сеть выше по течению: ${p.upstream_unique_km.toFixed(3)} км`);
       if (p.length_m != null) lines.push(`Длина сегмента: ${p.length_m.toFixed(1)} м`);
       if (p.fork_baseline_rank != null) lines.push(`До опыта: ${p.fork_baseline_rank} (исходный ${p.fork_baseline_raw})`);
+      if (p.channel_class) lines.push(`Опыт: ${p.channel_class}`);
       if (p.braid_id && p.braid_id !== "0") lines.push(`Группа рукавов: ${p.braid_id}`);
       if (p.rank_status) lines.push(`Диагностика: ${p.rank_status}`);
       lines.push(`${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`);
