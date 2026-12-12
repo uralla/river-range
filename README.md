@@ -7,3 +7,14 @@ River Range рассчитывает ранги водотоков по данн
 - [Первый прогон по России](deploy/russia.md)
 - [Задачи и замечания](https://github.com/uralla/river-range/issues)
 - [Публикация через обратный SSH и кэш exje](deploy/production/README.md)
+
+## Рабочий участок — бассейн Волги
+
+- [Запуск проверки и сбор справочника](deploy/volga-audit.md)
+- [Аудит от 12 декабря](docs/audit-2026-12-12.md) и [этапы с критериями приёмки](docs/roadmap.md)
+- [Подготовка Planet](deploy/planet.md) выполняется отдельно.
+
+Исходники расчёта находятся в [src/pipeline](src/pipeline).
+После правок выполните `python3 tools/build_pipeline.py`, затем
+`python3 tools/build_pipeline.py --check`. Сохраняйте в Git и исходники,
+и обновлённый автономный water_print_pipeline.py. Его интерфейс запуска сохраняется.

@@ -1,0 +1,250 @@
+{
+  "schema": 1,
+  "outlet": 2080068680,
+  "checked": "2026-12-12",
+  "source_snapshot": "textual.ru/gvr 2011",
+  "rivers": [
+    {
+      "id": "volga",
+      "name": "Волга",
+      "parent_river": null,
+      "receiving_water": "Каспийское море",
+      "mouth_km": null,
+      "gvr_code": "08010100112110000000017",
+      "length_km": 3531,
+      "area_km2": 1360000,
+      "source": "https://textual.ru/gvr/index.php?card=174254",
+      "status": "reference"
+    },
+    {
+      "id": "mologa",
+      "name": "Молога",
+      "parent_river": "volga",
+      "receiving_water": "Рыбинское вдхр",
+      "mouth_km": null,
+      "gvr_code": "08010200112110000005248",
+      "length_km": 456,
+      "area_km2": 29700,
+      "source": "https://textual.ru/gvr/index.php?card=175010",
+      "status": "reference"
+    },
+    {
+      "id": "unzha",
+      "name": "Унжа",
+      "parent_river": "volga",
+      "receiving_water": "Горьковское вдхр",
+      "mouth_km": 2372,
+      "gvr_code": "08010300312110000014368",
+      "length_km": 426,
+      "area_km2": 27800,
+      "source": "https://textual.ru/gvr/index.php?card=176163",
+      "status": "reference"
+    },
+    {
+      "id": "oka",
+      "name": "Ока",
+      "parent_river": "volga",
+      "mouth_km": 2231,
+      "gvr_code": "09010100112110000017555",
+      "length_km": 1500,
+      "area_km2": 245000,
+      "source": "https://textual.ru/gvr/index.php?card=177924",
+      "status": "reference"
+    },
+    {
+      "id": "moskva",
+      "name": "Москва",
+      "parent_river": "oka",
+      "mouth_km": 855,
+      "gvr_code": "09010101012110000023004",
+      "length_km": 473,
+      "area_km2": 17600,
+      "source": "https://textual.ru/gvr/index.php?card=178461",
+      "status": "reference"
+    },
+    {
+      "id": "sura",
+      "name": "Сура",
+      "parent_river": "volga",
+      "mouth_km": 2064,
+      "gvr_code": "08010500112110000035062",
+      "length_km": 841,
+      "area_km2": 67500,
+      "source": "https://textual.ru/gvr/index.php?card=177419",
+      "status": "reference"
+    },
+    {
+      "id": "sviyaga",
+      "name": "Свияга",
+      "parent_river": "volga",
+      "receiving_water": "Куйбышевское вдхр",
+      "mouth_km": 1851.6,
+      "gvr_code": "08010400512112100001977",
+      "length_km": 375,
+      "area_km2": 16700,
+      "source": "https://textual.ru/gvr/index.php?card=177105",
+      "status": "reference"
+    },
+    {
+      "id": "kama",
+      "name": "Кама",
+      "parent_river": "volga",
+      "mouth_km": 1804,
+      "gvr_code": "10010100112111100000016",
+      "length_km": 1805,
+      "area_km2": 507000,
+      "source": "https://textual.ru/gvr/index.php?card=179751",
+      "status": "reference"
+    },
+    {
+      "id": "vyatka",
+      "name": "Вятка",
+      "parent_river": "kama",
+      "mouth_km": null,
+      "gvr_code": "10010300212111100029744",
+      "length_km": 1314,
+      "area_km2": 129000,
+      "source": "https://textual.ru/gvr/index.php?card=183778",
+      "status": "reference"
+    },
+    {
+      "id": "chusovaya",
+      "name": "Чусовая",
+      "parent_river": "kama",
+      "mouth_km": 693,
+      "gvr_code": "10010100512111100010035",
+      "length_km": 592,
+      "area_km2": 23000,
+      "source": "https://textual.ru/gvr/index.php?card=180639",
+      "status": "reference"
+    },
+    {
+      "id": "vishera",
+      "name": "Вишера",
+      "parent_river": "kama",
+      "mouth_km": 958,
+      "gvr_code": "10010100212111100004082",
+      "length_km": 415,
+      "area_km2": 31200,
+      "source": "https://textual.ru/gvr/index.php?card=180376",
+      "status": "reference"
+    },
+    {
+      "id": "belaya-agidel",
+      "name": "Белая",
+      "parent_river": "kama",
+      "mouth_km": 177,
+      "gvr_code": "10010200112111100016731",
+      "length_km": 1430,
+      "area_km2": 142000,
+      "source": "https://textual.ru/gvr/index.php?card=182214",
+      "status": "reference",
+      "aliases": [
+        "Агидель"
+      ]
+    },
+    {
+      "id": "dema",
+      "name": "Дёма",
+      "parent_river": "belaya-agidel",
+      "mouth_km": 475,
+      "gvr_code": "10010201312111100024137",
+      "length_km": 535,
+      "area_km2": 12800,
+      "source": "https://textual.ru/gvr/index.php?card=183083",
+      "status": "reference",
+      "aliases": [
+        "Дема"
+      ]
+    },
+    {
+      "id": "nugush",
+      "name": "Нугуш",
+      "parent_river": "belaya-agidel",
+      "mouth_km": 837,
+      "gvr_code": "10010200312111100017781",
+      "length_km": 235,
+      "area_km2": 3820,
+      "source": "https://textual.ru/gvr/index.php?card=182297",
+      "status": "reference"
+    },
+    {
+      "id": "sim",
+      "name": "Сим",
+      "parent_river": "belaya-agidel",
+      "mouth_km": 561,
+      "gvr_code": "10010200612111100018976",
+      "length_km": 239,
+      "area_km2": 11700,
+      "source": "https://textual.ru/gvr/index.php?card=182394",
+      "status": "reference"
+    },
+    {
+      "id": "inzer",
+      "name": "Инзер",
+      "parent_river": "sim",
+      "mouth_km": 6,
+      "gvr_code": "10010200612111100019478",
+      "length_km": 307,
+      "area_km2": 5380,
+      "source": "https://textual.ru/gvr/index.php?card=182408",
+      "status": "reference"
+    },
+    {
+      "id": "ufa",
+      "name": "Уфа",
+      "parent_river": "belaya-agidel",
+      "mouth_km": 487,
+      "gvr_code": "10010200812111100020106",
+      "length_km": 918,
+      "area_km2": 53100,
+      "source": "https://textual.ru/gvr/index.php?card=182592",
+      "status": "reference"
+    },
+    {
+      "id": "yuryuzan",
+      "name": "Юрюзань",
+      "parent_river": "ufa",
+      "receiving_water": "Павловское вдхр",
+      "mouth_km": 252,
+      "gvr_code": "10010201112111100023101",
+      "length_km": 404,
+      "area_km2": 7240,
+      "source": "https://textual.ru/gvr/index.php?card=182952",
+      "status": "reference"
+    },
+    {
+      "id": "samara",
+      "name": "Самара",
+      "parent_river": "volga",
+      "mouth_km": 1398,
+      "gvr_code": "11010000912112100006161",
+      "length_km": 594,
+      "area_km2": 46500,
+      "source": "https://textual.ru/gvr/index.php?card=185241",
+      "status": "reference"
+    },
+    {
+      "id": "sviyaga-36",
+      "name": "Свияга",
+      "parent_river": "volga",
+      "mouth_km": 1852,
+      "gvr_code": "08010400712112100001968",
+      "length_km": 36,
+      "area_km2": 250,
+      "source": "https://textual.ru/gvr/index.php?card=177310",
+      "status": "review_only"
+    },
+    {
+      "id": "chapaevka-44",
+      "name": "Чапаевка",
+      "parent_river": "volga",
+      "mouth_km": 1362,
+      "gvr_code": "11010001512112100008708",
+      "length_km": 44,
+      "area_km2": null,
+      "source": "https://textual.ru/gvr/index.php?card=185472",
+      "status": "review_only"
+    }
+  ]
+}

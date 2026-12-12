@@ -20,7 +20,7 @@ def endpoint(geom, last=False):
     return tuple(geom.GetPoint(geom.GetPointCount() - 1 if last else 0)[:2])
 
 
-def audit(path, min_rank=9, min_drop=3):
+def audit(path, min_rank=9, min_drop=3, *, full=False):
     db = ogr.Open(str(path), 0)
     if db is None:
         raise ValueError(f"Не удалось открыть {path}")
@@ -85,14 +85,17 @@ def audit(path, min_rank=9, min_drop=3):
                    "properties": props}
         name = (up["name"] or down["name"] or "").strip()
         key = ("name", name.casefold()) if name else ("way", way)
+        if full:
+            key = (way, xy)
         ordering = (-drop, -up["rank"], not bool(name), xy, way)
         if key not in best or ordering < best[key][0]:
             best[key] = (ordering, feature)
-    selected = [entry[1] for entry in sorted(best.values(), key=lambda entry: entry[0])[:10]]
+    ordered = sorted(best.values(), key=lambda entry: entry[0])
+    selected = [entry[1] for entry in (ordered if full else ordered[:10])]
     return {"type": "FeatureCollection", "features": selected,
             "stats": {"checked_upstream_endpoints": len(by_cut), **stats},
             "criteria": {"min_upstream_rank": min_rank, "min_rank_drop": min_drop,
-                         "limit": 10, "same_osm_way_only": True, "exact_xy": True}}
+                         "limit": None if full else 10, "same_osm_way_only": True, "exact_xy": True}}
 
 
 def main():

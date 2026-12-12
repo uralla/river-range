@@ -52,6 +52,9 @@ class RankReviewTest(unittest.TestCase):
             self.assertEqual(result["stats"]["candidate_drops"], 2)
             self.assertEqual(result["stats"]["ambiguous_same_way"], 1)
             self.assertEqual(len(result["features"]), 1)
+            full = review.audit(path, 1, 1, full=True)
+            self.assertEqual(len(full["features"]), 2)
+            self.assertIsNone(full["criteria"]["limit"])
             point = result["features"][0]
             self.assertEqual(point["geometry"]["coordinates"], (56., 54.))
             self.assertEqual(point["properties"]["drop"], 11)
