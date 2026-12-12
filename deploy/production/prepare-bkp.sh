@@ -6,8 +6,11 @@ cd "$(dirname "$0")"
 [[ $(id -un) == uralla && $HOME == /home/uralla ]]
 [[ $(realpath ../..) == /mnt/nod/river-range/git ]]
 mountpoint -q /mnt/nod
-run=${1:-volga-fork.8rqb1d}
-[[ $run =~ ^volga-fork\.[A-Za-z0-9]+$ ]]
+run=${1:-current}
+if [[ $# == 0 && ! -e /mnt/nod/river-range/work/current ]]; then
+  run=volga-fork.8rqb1d
+fi
+[[ $run == current || $run =~ ^volga-fork\.[A-Za-z0-9]+$ ]]
 path=/mnt/nod/river-range/work/$run
 for f in http/{current.json,qa-context.json,relief-tiles.json,index.html,map.js,assets/maplibre-gl.js} \
   index/{volga-base,volga-channels}.gpkg http/river-tiles/{volga-base,volga-channels}/manifest.json; do

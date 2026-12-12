@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname -- "$0")/.."
 work=$(cd ../work && pwd)
 source="$work/map-http/qa-russia-full-20261211"
-ranked="${1:-$work/russia-streams.JtBRhK/coarse/01-ranked/01-ranked.gpkg}"
-mask="${2:-$work/belaya-scales.sv4zW3/belaya/catchment.gpkg}"
+ranked="${1:-$work/processing/russia/ranked.gpkg}"
+mask="${2:-$work/processing/belaya/catchment.gpkg}"
 bind="${RR_PREVIEW_BIND:-192.168.1.81}"
 ctx=$(/usr/bin/python3 -c 'import json,re,sys; v=json.load(open(sys.argv[1]))["release"]; assert re.fullmatch(r"ctx-[a-zA-Z0-9]+",v); print(v)' "$source/qa-context.json")
 for file in "$ranked" "$mask" "$source/current.json" "$source/relief-tiles.json"; do

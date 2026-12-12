@@ -12,7 +12,7 @@ if [[ "${1:-}" == --resume ]]; then
   [[ "$resume" == "$work"/volga-lazy.* && "${resume%/*}" == "$work" && -d "$resume" ]] ||
     { echo 'Ожидается существующий каталог work/volga-lazy.*' >&2; exit 2; }
 fi
-raw="${1:-$work/russia-extract.k1IV95/waterways.gpkg}"
+raw="${1:-$work/data/osm/waterways.gpkg}"
 hydro="$work/data/static/hydrobasins-eu-lev08-valid.gpkg"
 source="$work/map-http/qa-russia-full-20261211"
 py="$work/quality-venv/bin/python"
@@ -29,7 +29,7 @@ ctx=$(/usr/bin/python3 -c 'import json,re,sys; v=json.load(open(sys.argv[1]))["r
 for dir in "$source/$ctx" "$source/relief-tiles"; do
   [[ -d "$dir" ]] || { printf 'Нет слоя: %s\n' "$dir" >&2; exit 1; }
 done
-run=${resume:-$(mktemp -d "$work/volga-lazy.XXXXXX")}
+run=${resume:-$(mktemp -d "${RR_STAGE:-$work}/volga-lazy.XXXXXX")}
 root="$run/http"
 mkdir -p "$root" "$run/index"
 [[ -f "$root/current.json" ]] || cp "$source/current.json" "$root/"
@@ -108,6 +108,7 @@ cp "$root/river-tiles/volga-gradual/manifest.json" "$root/current.json"
 for path in qa-context.json "$ctx" relief-tiles.json relief-tiles; do
   [[ -e "$root/$path" ]] || ln -s "$source/$path" "$root/$path"
 done
+[[ ${RR_BUILD_ONLY:-0} == 1 ]] && exit 0
 bind="${RR_PREVIEW_BIND:-192.168.1.81}"
 echo "Ранги: $run/coarse/$rank"
 echo "Сверка масштабов: $run/compare.geojson"

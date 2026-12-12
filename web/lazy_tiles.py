@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""LAN preview only: immutable, indexed Belaya releases and a bounded tile cache."""
+"""Indexed river tiles for LAN previews and the loopback production service."""
 import argparse
 from collections import deque
 from functools import partial
@@ -134,6 +134,31 @@ class Handler(SimpleHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(35)
 
+    def do_POST(self):
+        # The public Nginx route accepts GET/HEAD only. Only keep numeric counters in memory.
+        if (self.path != "/_rr_stats" or self.server.server_address != ("127.0.0.1",18776)
+                or self.client_address[0] != "127.0.0.1" or "Origin" in self.headers
+                or self.headers.get("Host") != "127.0.0.1:18084"
+                or self.headers.get("Content-Type") != "application/json"):
+            return self.send_error(404)
+        try:
+            size = int(self.headers.get("Content-Length","0"))
+            if not 1 <= size <= 512:
+                raise ValueError
+            values = json.loads(self.rfile.read(size))
+            if (not isinstance(values,dict)
+                    or set(values) != {"hits","total","mean_ms","errors","cache","saved"}
+                    or any(type(v) is not int or not -1 <= v <= 2**60 for v in values.values())
+                    or not 0 <= values["hits"] <= values["total"]
+                    or not 0 <= values["errors"] <= values["total"] or values["mean_ms"] < 0):
+                raise ValueError
+        except ValueError:
+            return self.send_error(400)
+        with self.server.telemetry_lock:
+            self.server.edge = dict(values, received=time.time())
+        self.send_response(204)
+        self.end_headers()
+
     def do_GET(self):
         self.respond(False)
 
@@ -208,6 +233,8 @@ class PreviewServer(ThreadingHTTPServer):
         self.requests = {}
         self.recent = deque(maxlen=12)
         self.sequence = 0
+        self.edge = {}
+        self.minute = deque(maxlen=60000)
         super().__init__(*args, **kwargs)
 
     def begin_request(self, path, head):
@@ -219,6 +246,7 @@ class PreviewServer(ThreadingHTTPServer):
     def end_request(self, token, code, outcome):
         with self.telemetry_lock:
             path, head, start = self.requests.pop(token)
+            self.minute.append((time.monotonic(), time.monotonic()-start, code or 500, outcome))
             self.recent.appendleft({"tile": path, "method": "HEAD" if head else "GET",
                                     "seconds": round(time.monotonic()-start, 3),
                                     "code": code, "result": outcome})
@@ -229,8 +257,15 @@ class PreviewServer(ThreadingHTTPServer):
                        "seconds": round(time.monotonic()-start, 3)}
                       for path, head, start in self.requests.values()]
             recent = list(self.recent)
+            now = time.monotonic()
+            while self.minute and self.minute[0][0] <= now-60:
+                self.minute.popleft()
+            minute = dict(total=len(self.minute), errors=sum(v[2]>=400 for v in self.minute),
+                          hits=sum(v[3]=="HIT" for v in self.minute),
+                          mean_ms=round(sum(v[1] for v in self.minute)*1000/max(1,len(self.minute))))
+            edge = self.edge
         return {"timestamp": time.time(), "port": self.server_port, **self.tiles.status(),
-                "requests": active, "recent": recent}
+                "requests": active, "recent": recent, "minute": minute, "edge": edge}
 
     def serve_forever(self, poll_interval=.5):
         stop = Event()

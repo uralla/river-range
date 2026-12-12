@@ -1,0 +1,22 @@
+[Unit]
+Description=River Range nginx statistics over existing loopback tunnel
+After=nginx.service
+
+[Service]
+User=www-data
+SupplementaryGroups=adm
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/river-range/edge_stats.py
+Restart=on-failure
+RestartSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+Nice=15
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

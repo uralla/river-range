@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname -- "$0")/.."
 work=$(cd ../work && pwd)
-source="${1:-$work/volga-lazy.7xgRYx}"
+source="${1:-$work/processing/volga}"
 ranked="$source/coarse/01-ranked/01-ranked.gpkg"
 base="$source/http"
 for file in "$ranked" "$base/current.json" "$base/qa-context.json" "$base/relief-tiles.json"; do

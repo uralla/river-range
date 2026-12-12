@@ -4,7 +4,7 @@ set -euo pipefail
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 project=$(cd -- "$repo/.." && pwd)
 work="$project/work"
-ranked=${1:-"$work/russia-streams.JtBRhK/coarse/01-ranked/01-ranked.gpkg"}
+ranked=${1:-"$work/processing/russia/ranked.gpkg"}
 test -s "$ranked" || { echo "Не найден ранговый GeoPackage: $ranked" >&2; exit 1; }
 cache="$work/data/static/hydrorivers"
 dir=HydroRIVERS_v10_eu_shp
@@ -28,7 +28,7 @@ mkdir -p "$cache"
     )
   fi
 ) 9>"$cache/download.lock"
-run=$(mktemp -d "$work/volga-hydrorivers.XXXXXX")
+run=$(mkdir -p "$work/reports" && mktemp -d "$work/reports/volga-hydrorivers.XXXXXX")
 printf 'Отчёт будет здесь: %s/hydrorivers-review.geojson\n' "$run"
 /usr/bin/python3 -u "$repo/tools/hydrorivers_review.py" \
   --hydro "$source" --ranked "$ranked" \

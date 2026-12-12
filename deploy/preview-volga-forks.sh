@@ -11,7 +11,7 @@ if [[ "${1:-}" == --channels ]]; then
   release=volga-channels
   port=18775
 fi
-source="${1:-$work/volga-lazy.7xgRYx}"
+source="${1:-$work/processing/volga}"
 ranked="$source/coarse/01-ranked/01-ranked.gpkg"
 base="$source/http"
 for file in "$ranked" "$source/basin/catchment.gpkg" "$base/current.json" "$base/qa-context.json" "$base/relief-tiles.json"; do
@@ -19,7 +19,7 @@ for file in "$ranked" "$source/basin/catchment.gpkg" "$base/current.json" "$base
 done
 ctx=$(/usr/bin/python3 -c 'import json,re,sys; v=json.load(open(sys.argv[1]))["release"]; assert re.fullmatch(r"ctx-[a-zA-Z0-9]+",v); print(v)' "$base/qa-context.json")
 [[ -d "$base/$ctx" && -d "$base/relief-tiles" ]]
-run=$(mktemp -d "$work/volga-fork.XXXXXX")
+run=$(mktemp -d "${RR_STAGE:-$work}/volga-fork.XXXXXX")
 root="$run/http"
 mkdir "$root" "$run/index"
 cp "$base/current.json" "$root/"
@@ -73,8 +73,9 @@ with ExitStack() as stack:
 PY
 cp "$root/river-tiles/$release/manifest.json" "$root/current.json"
 for path in qa-context.json "$ctx" relief-tiles.json relief-tiles; do
-  ln -s "$base/$path" "$root/$path"
+  ln -s "$(realpath -e "$base/$path")" "$root/$path"
 done
+[[ ${RR_BUILD_ONLY:-0} == 1 ]] && exit 0
 bind="${RR_PREVIEW_BIND:-192.168.1.81}"
 printf 'Было: http://%s:18771/?release=volga-gradual&basins=sub#11.5/53.061/49.713\n' "$bind"
 if [[ "$release" == volga-channels ]]; then

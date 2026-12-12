@@ -6,6 +6,8 @@ work=$(cd ../work && pwd)
 [[ "$work" != /mnt/nod/* ]] || mountpoint -q /mnt/nod
 if (( $# > 0 )); then
   src=$(realpath -e "$1")
+elif [[ -d "$work/processing/volga" ]]; then
+  src="$work/processing/volga"
 else
   runs=()
   for d in "$work"/volga-lazy.*; do
@@ -21,6 +23,6 @@ else
   src=${runs[0]}
 fi
 echo "Сравниваю $src"
-out=$(mktemp -d "$work/volga-audit.XXXXXXXX")
+out=$(mkdir -p "$work/reports" && mktemp -d "$work/reports/volga-audit.XXXXXXXX")
 /usr/bin/python3 tools/volga_audit.py "$src" "$out/report"
 echo "Отчёт $out/report"

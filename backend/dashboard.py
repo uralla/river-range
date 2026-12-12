@@ -5,42 +5,19 @@ import curses
 import os
 from pathlib import Path
 import re
-import subprocess
 import threading
 import time
 
 import manager
 import monitor
-import tile_job_server
+import operations
 
-MAIN = {
-    "1": ("Состояние и результаты", ("status",)),
-    "2": ("Обработать реки", ("run","rivers")),
-    "3": ("Подготовить рельеф", ("run","relief")),
-    "4": ("Статус планировщика", ("daemon","status")),
-    "5": ("Включить планировщик", ("daemon","start")),
-    "6": ("Отключить планировщик", ("daemon","stop")),
-    "7": ("Проверить окружение", ("doctor",)),
-    "8": ("Подключить готовый рельеф", ("publish-relief",)),
-    "9": ("Журнал рек", ("logs","rivers")),
-    "10": ("Журнал рельефа", ("logs","relief")),
-    "11": ("Сервер обработки и тайлов", "server"),
-}
-SERVER = {
-    "1": ("Статус, очередь и тайлы", ("server","status")),
-    "2": ("Запустить с картой", "previews"),
-    "3": ("Запустить только очередь", ("server","start")),
-    "4": ("Остановить сервер", ("server","stop")),
-    "5": ("Поставить реки в очередь", ("server","submit","rivers")),
-    "6": ("Поставить рельеф в очередь", ("server","submit","relief")),
-    "7": ("Журнал рек", ("logs","rivers")),
-    "8": ("Журнал рельефа", ("logs","relief")),
-}
 ANSI = re.compile(r"(\033\[[0-9;]*m)")
 
 
 class Live:
     def __init__(self, work, unit):
+        self.mode = "main"
         self.rows = ["Читаю статус процессов…"]
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.poll, args=(work, unit), daemon=True)
@@ -49,16 +26,10 @@ class Live:
         seen = set()
         while not self.stop.is_set():
             try:
-                self.rows = monitor.view(work, unit, seen)
-            except (OSError, ValueError, KeyError) as err:
+                self.rows = monitor.view(work, unit, seen, self.mode)
+            except (OSError, ValueError, KeyError, TypeError) as err:
                 self.rows = ["Статус временно недоступен: " + monitor.CONTROL.sub(" ", str(err))]
             self.stop.wait(2)
-
-
-def options(page, previews):
-    if page == "previews":
-        return {str(i): (p.name, ("server","start","--preview",str(p))) for i,p in enumerate(previews,1)}
-    return MAIN if page == "main" else SERVER
 
 
 def pack(entries, width, selected=None):
@@ -118,18 +89,12 @@ def line(screen, y, color_text, width, colors, attr=0):
         x += len(part)
 
 
-def perform(screen, config, command):
+def perform(screen, config, work, command):
     curses.def_prog_mode()
     curses.endwin()
     try:
         print("\nRiver Range\n", flush=True)
-        if command[0] == "install":
-            argv = ["bash", str(manager.REPO/"deploy/install-local.sh")]
-        else:
-            argv = [str(manager.REPO/"rrctl"),"--config",str(config),*command]
-        proc = subprocess.run(argv, cwd=manager.REPO, check=False)
-        if proc.returncode:
-            print(f"\nКоманда завершилась с кодом {proc.returncode}.")
+        operations.execute(config, work, command)
         input("\nEnter — вернуться к монитору… ")
     except (OSError, EOFError, KeyboardInterrupt) as err:
         if isinstance(err, OSError):
@@ -157,16 +122,14 @@ def dashboard(screen, config, work, unit):
     colors = palette()
     live = Live(work, unit)
     live.thread.start()
-    page, typed, note, previews, scroll = "main", "", "", [], 0
+    page, typed, note, scroll = "main", "", "", 0
     selected = None
     try:
         while True:
             size, width = screen.getmaxyx()
             screen.erase()
             clicks = []
-            entries = options(page, previews)
-            if not config.is_file():
-                entries = {"7": ("Настроить окружение", ("install",))}
+            heading, entries = operations.PAGES[page]
             keys = list(entries)
             if selected not in keys:
                 selected = keys[0] if keys else None
@@ -177,8 +140,7 @@ def dashboard(screen, config, work, unit):
                 focus = typed if typed in entries else selected
                 list_rows, hits = pack(entries, width, focus)
                 nav = "Q или 0 — выход" if page == "main" else "0 — назад, Q — выход"
-                heading = {"main":"МЕНЮ", "server":"СЕРВЕР ОБРАБОТКИ И ТАЙЛОВ", "previews":"ВЫБОР КАРТЫ"}[page]
-                hint = note or ("Нет конфигурации. Пункт 7 настраивает окружение." if not config.is_file() else " ")
+                hint = note or " "
                 bar = [f"{heading}  ·  ↑↓ выбор  ·  PgUp/PgDn журнал", *list_rows, hint,
                        f"Enter — открыть  ·  {nav}  ·  Номер: {typed}"]
                 cap = max(3, size - 5)
@@ -192,14 +154,8 @@ def dashboard(screen, config, work, unit):
                 slots = split-1
                 top = 1 if rows and rows[0].startswith("River Range") else 0
                 remaining = rows[top:]
-                end = len(remaining) - scroll
-                if scroll:
-                    shown = remaining[max(0,end-slots):end]
-                elif len(remaining) > slots and slots >= 4:
-                    keep = max(1, slots//2)
-                    shown = remaining[:keep] + ["…"] + remaining[-(slots-keep-1):]
-                else:
-                    shown = remaining[:slots]
+                scroll = min(scroll, max(0,len(remaining)-slots))
+                shown = remaining[scroll:scroll+slots]
                 tick = int(time.monotonic() * 8)
                 for i, row in enumerate(shown, 1):
                     line(screen, i, monitor.frame_row(row, bool(colors), tick), width, colors)
@@ -223,9 +179,9 @@ def dashboard(screen, config, work, unit):
                 step = -1 if key in (curses.KEY_UP,curses.KEY_LEFT) else 1
                 selected = keys[(keys.index(selected) + step) % len(keys)]
                 typed = ""
-            elif key == curses.KEY_PPAGE:
-                scroll = min(max(0,len(live.rows)-1), scroll+4)
             elif key == curses.KEY_NPAGE:
+                scroll = min(max(0,len(live.rows)-1), scroll+4)
+            elif key == curses.KEY_PPAGE:
                 scroll = max(0,scroll-4)
             elif key == 27:
                 typed = ""
@@ -238,29 +194,19 @@ def dashboard(screen, config, work, unit):
                 if choice == "0":
                     if page == "main":
                         return
-                    page = "server" if page == "previews" else "main"
-                    selected = "2" if page == "server" else "11"
-                    note = ""
+                    selected = next((k for k,(_,v) in operations.PAGES["main"][1].items() if v==page),None)
+                    page, live.mode, note, scroll = "main","main","",0
                     continue
-                entries = options(page, previews) if config.is_file() else {"7": ("", ("install",))}
                 if choice not in entries:
                     note = "Выбери номер из меню."
                     continue
                 action = entries[choice][1]
                 selected, note = choice, ""
-                if action == "server":
-                    page, selected = "server", None
-                elif action == "previews":
-                    try:
-                        previews = tile_job_server.prepared_previews(manager.Manager(config))
-                        if previews:
-                            page, selected = "previews", None
-                        else:
-                            note = "Нет готовых карт. Подготовка: RR_PREVIEW_PREPARE_ONLY=1 bash deploy/preview-belaya-lazy.sh"
-                    except (OSError, ValueError, RuntimeError) as err:
-                        note = str(err)
+                if isinstance(action,str):
+                    page, selected, scroll = action, None, 0
+                    live.mode = page if page in ("tiles","processes") else "main"
                 else:
-                    perform(screen, config, action)
+                    perform(screen, config, work, action)
     except KeyboardInterrupt:
         pass
     finally:

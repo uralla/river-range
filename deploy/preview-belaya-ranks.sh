@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname -- "$0")/.."
 work=$(cd ../work && pwd)
 root="$work/map-http/qa-russia-full-20261211"
-ranked="${1:-$work/russia-streams.JtBRhK/coarse/01-ranked/01-ranked.gpkg}"
-mask="${2:-$work/belaya-scales.sv4zW3/belaya/catchment.gpkg}"
+ranked="${1:-$work/processing/russia/ranked.gpkg}"
+mask="${2:-$work/processing/belaya/catchment.gpkg}"
 for file in "$ranked" "$mask" "$root/current.json" "$root/qa-context.json" "$root/relief-tiles.json"; do
   test -s "$file" || { printf 'Не найден файл: %s\n' "$file" >&2; exit 1; }
 done

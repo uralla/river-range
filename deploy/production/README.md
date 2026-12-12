@@ -1,5 +1,6 @@
 # Закрытое сравнение Волги на uralla.ru
 
+После первого запуска см. [переход на work/current и метрики Nginx](../workspace.md).
 Берём готовые volga-base и volga-channels из volga-fork.8rqb1d.
 Пересчёт и запуск preview-volga-forks.sh не нужны. Сохраните исходный
 каталог и цели ссылок на контекст и рельеф. WordPress остаётся без изменений.

@@ -11,12 +11,13 @@ import subprocess
 import sys
 import time
 
-UNITS = ("river-range-volga.service", "river-range-volga-forks.service", "river-range-preview-jobs.service",
+UNITS = ("river-range-map.service", "river-range-tunnel.service", "river-range-volga-build.service", "river-range-preview-jobs.service",
+         "river-range-planet-download.service", "river-range-audit.service",
          "river-range-local-rivers.service", "river-range-local-relief.service",
          "river-range-schedule.service")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 STATS = {}
-SYSTEM_UNITS = ("river-range-russia-streams.service", "river-range-relief.service")
+SYSTEM_UNITS = ("river-range-planet-west.service", "river-range-russia-streams.service", "river-range-relief.service")
 
 
 def cpu(v):
@@ -51,7 +52,7 @@ def human(v):
 
 def files(path):
     stamp = time.monotonic()
-    if path in STATS and stamp - STATS[path][0] < 12:
+    if path in STATS and stamp - STATS[path][0] < 120:
         return STATS[path][1]
     count = size = 0
     for root, dirs, names in os.walk(path, followlinks=False):
@@ -68,21 +69,103 @@ def files(path):
 
 def read(path):
     try:
-        return json.loads(path.read_text())
+        value = json.loads(path.read_text())
+        return value if isinstance(value,dict) else {}
     except (OSError, ValueError):
         return {}
 
 
+def current(work):
+    env = Path.home()/".config/river-range/map.env"
+    try:
+        raw = env.read_text().strip()
+        run = Path(raw.removeprefix("RR_RUN="))
+        if raw.startswith("RR_RUN=/") and run.resolve().is_relative_to(work.resolve()):
+            return run.resolve()
+    except (OSError, RuntimeError):
+        pass
+    return (work/"current").resolve()
+
+
 def records(work):
-    for family in ("volga-fork", "volga-lazy", "belaya-lazy", "chapaevka-fork"):
-        latest = [p for p in work.glob(f"{family}.*") if p.is_dir()]
-        latest.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for i, folder in enumerate(latest):
-            info = read(folder/"index/monitor.json")
-            stamp = info.get("timestamp")
-            live = isinstance(stamp, (int, float)) and 0 <= time.time()-stamp < 8
-            if i == 0 or live:
-                yield folder, info, live
+    folder = current(work)
+    if folder.is_dir():
+        info = read(folder/"index/monitor.json")
+        stamp = info.get("timestamp")
+        live = (isinstance(stamp,(int,float)) and 0 <= time.time()-stamp < 8
+                and info.get("port") == 18776)
+        yield folder, info, live
+
+
+def minute(label, values):
+    total = values["total"]
+    hits = values["hits"]
+    ratio = f"{100*hits/total:.0f}%" if total else "—"
+    return (f"  {label} · {total}/мин · HIT {hits} ({ratio}) · "
+            f"{values['mean_ms']} мс · ошибок {values['errors']}")
+
+
+def tile_rows(work):
+    rows = ["КАРТА / ТАЙЛЫ  ·  uralla.ru/river-range/"]
+    for folder, info, live in records(work):
+        meta = read(folder/"http/current.json")
+        rows.append(f"  {meta.get('release','?')}  ·  {folder.name}  ·  127.0.0.1:18776")
+        if not live:
+            rows.append("  Нет свежего отчёта от службы карты")
+            return rows
+        rows.append(f"  Запросов {len(info['requests'])} · строится {info['active']} · с запуска "
+                    f"HIT {info['hit']} MISS {info['miss']} ошибок {info['failed']}")
+        if info.get("minute"):
+            rows.append(minute("exje-bkp",info["minute"]))
+        edge = info.get("edge",{})
+        age = time.time()-edge.get("received",0)
+        if 0 <= age < 75:
+            rows.append(minute("exje",edge))
+            saved = human(edge["saved"]) if edge["saved"]>=0 else "нет измерений"
+            cache = human(edge["cache"]) if edge["cache"]>=0 else "—"
+            rows.append(f"  Nginx {cache} · выдано из HIT за минуту {saved} · отчёт {age:.0f} с назад")
+        else:
+            rows.append("  exje · нет свежих метрик Nginx")
+        count, n = files(folder/"index/cache")
+        pre, p = files(folder/"http/river-tiles")
+        rows.append(f"  Локально · готовые {pre} / {human(p)} · кэш {count} / {human(n)}")
+        for req in (info["requests"][:5] or info["recent"][:5]):
+            rows.append(f"      {req['method']} {req['tile']} "
+                        f"{req.get('result') or req.get('code') or 'в работе'}  {req['seconds']:.3f} с")
+        return rows
+    return rows + ["  Не задан выпуск или каталог недоступен"]
+
+
+def resources(work):
+    rows = []
+    try:
+        mem = {p[0].rstrip(":"):int(p[1])*1024 for p in (l.split() for l in Path("/proc/meminfo").read_text().splitlines())}
+        fields = list(map(int,Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+        total, idle = sum(fields), sum(fields[3:5])
+        prev = STATS.get("cpu")
+        STATS["cpu"] = total,idle
+        load = f"{100*(1-(idle-prev[1])/(total-prev[0])):.0f}%" if prev and total>prev[0] else "—"
+        rows.append(f"CPU {load} · RAM {human(mem['MemTotal']-mem['MemAvailable'])} / {human(mem['MemTotal'])}"
+                    f" · свободно SSD {human(shutil.disk_usage('/').free)} · NOD {human(shutil.disk_usage(work).free)}")
+    except (OSError,KeyError,ValueError):
+        rows.append("Ресурсы недоступны")
+    return rows
+
+
+def sources(work):
+    rows = []
+    cfg = read(work.parent/"backend-config.json")
+    pbf = Path(cfg.get("pbf","/mnt/nod/garmin_dev/input/russia-latest.osm.pbf"))
+    for path in [pbf, *sorted((work/"planet-west").glob("*/planet-*.osm.pbf"),reverse=True)[:2]]:
+        try:
+            st = path.stat()
+            rows.append(f"  {path.name} · {human(st.st_size)} · изменён {datetime.fromtimestamp(st.st_mtime):%d.%m.%Y %H:%M}")
+        except OSError:
+            rows.append(f"  Нет {path}")
+    for manifest in sorted((work/"planet-west").glob("*/world-source.json"),reverse=True)[:2]:
+        source = read(manifest)
+        rows.append(f"  Мировые водотоки {manifest.parent.name} · {source.get('timestamp') or source.get('osm_timestamp') or manifest.name}")
+    return rows
 
 
 def queue_rows(work):
@@ -134,7 +217,7 @@ def last_outcome(lines):
 
 
 PROPERTIES = ("Id", "ActiveState", "SubState", "Result", "MainPID", "CPUUsageNSec",
-              "MemoryCurrent", "InvocationID")
+              "MemoryCurrent", "InvocationID","ActiveEnterTimestampMonotonic")
 LIVE_STATES = {"active", "activating", "reloading", "deactivating"}
 
 
@@ -166,19 +249,27 @@ def unit_journal(name, fields):
     return lines, err
 
 
-def view(work, unit, seen=None):
-    output = [f"River Range • {datetime.now().astimezone():%H:%M:%S}    Ctrl+C — выход", "",
+def view(work, unit, seen=None, mode="main"):
+    if mode == "tiles":
+        return [CONTROL.sub(" ", line) for line in tile_rows(work)]
+    output = [f"River Range • {datetime.now().astimezone():%H:%M:%S}", *resources(work),
               "СЛУЖБЫ / РАСЧЁТЫ · память всей службы"]
     users, user_err = unit_snapshot(UNITS, ["--user"])
-    systems, system_err = unit_snapshot(SYSTEM_UNITS, []) if unit in SYSTEM_UNITS else ({}, "")
+    systems, system_err = unit_snapshot(SYSTEM_UNITS, [])
     snapshot = {**users, **systems}
+    if mode == "processes" and unit == UNITS[0]:
+        unit = next((name for name in (*UNITS[2:],*SYSTEM_UNITS)
+                     if snapshot.get(name,{}).get("ActiveState") in LIVE_STATES|{"failed"}),unit)
     lines, journal_err = unit_journal(unit, snapshot.get(unit, {}))
-    for name in (*UNITS, *((unit,) if unit in SYSTEM_UNITS else ())):
+    for name in (*UNITS, *SYSTEM_UNITS):
         fields = snapshot.get(name, {})
         state = fields.get("ActiveState")
+        if name not in (unit,*UNITS[:2]) and state in (None,"inactive"):
+            if mode != "processes" or not fields.get("InvocationID","").strip("0"):
+                continue
         if name == unit:
             history = lines
-        elif state in LIVE_STATES or state == "failed" or not fields:
+        elif state in LIVE_STATES or state == "failed" or not fields or mode != "processes":
             history = []
         else:
             history, _ = unit_journal(name, fields)
@@ -186,9 +277,13 @@ def view(work, unit, seen=None):
         status = {">":"работает", "*":"сбой", "✓":"завершено без ошибки",
                   "!":"остановлен", "·":"нет данных" if not state else "не запущен"}[marker]
         selected = " [журнал]" if name == unit else ""
+        started = fields.get("ActiveEnterTimestampMonotonic","")
+        if state=="active" and started.isdigit() and int(started):
+            minutes, seconds = divmod(max(0,int(time.monotonic()-int(started)/1e6)),60)
+            status = f"{minutes//60}:{minutes%60:02}:{seconds:02}"
         output.append(f"  {marker} {name}: {state or '?'}/{fields.get('SubState','?')}"
-                      f"  PID {fields.get('MainPID','—')}  память {human(fields.get('MemoryCurrent'))}"
-                      f"  CPU {cpu(fields.get('CPUUsageNSec'))}  {status}{selected}")
+                      f"  {status} PID {fields.get('MainPID','—')} RAM {human(fields.get('MemoryCurrent'))}"
+                      f"  CPU {cpu(fields.get('CPUUsageNSec'))} {selected}")
     if not users and user_err:
         output.append("  " + user_err)
     if unit in SYSTEM_UNITS and not systems and system_err:
@@ -204,19 +299,10 @@ def view(work, unit, seen=None):
     if causes:
         output.append("  Последняя ошибка в журнале: " + causes[-1])
     output += queue_rows(work)
-    output += ["", "КАРТА / ТАЙЛЫ"]
-    for folder, info, live in records(work):
-        count, n = files(folder/"index/cache")
-        pre, p = files(folder/"http/river-tiles")
-        output.append(f"  {folder.name}: готовые {pre} / {human(p)} · кэш {count} / {human(n)}")
-        if not live:
-            output.append("    Нет живых данных от сервера тайлов")
-            continue
-        output.append(f"    Порт {info['port']} | сейчас запросов: {len(info['requests'])}, "
-                      f"строятся: {info['active']} | кэш: {info['hit']} | генераций: {info['miss']} | ошибок: {info['failed']}")
-        for req in (info["requests"][:4] or info["recent"][:3]):
-            output.append(f"      {req['method']} {req['tile']} "
-                          f"{req.get('result') or req.get('code') or 'в работе'}  {req['seconds']:.3f} с")
+    if mode != "processes":
+        output += tile_rows(work)[:6]
+    else:
+        output += sources(work)
     output += ["", f"ЖУРНАЛ {unit}", *(lines[-8:] or [journal_err or "Нет записей"])]
     return [CONTROL.sub(" ", line) for line in output]
 
@@ -283,6 +369,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--unit", default=UNITS[0], choices=UNITS+SYSTEM_UNITS, help="Служба для подробного журнала")
     parser.add_argument("--work", type=Path, default=Path(__file__).resolve().parents[2]/"work")
+    parser.add_argument("--mode", choices=("main","tiles","processes"),default="main")
     parser.add_argument("--once", action="store_true", help="Один снимок без перерисовки")
     parser.add_argument("--color", choices=("auto","always","never"), default="auto")
     args = parser.parse_args()
@@ -290,14 +377,14 @@ def main():
     color_on = args.color == "always" or (
         args.color == "auto" and tty and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb")
     if args.once or not tty:
-        print("\n".join(frame_row(row, color_on) for row in view(args.work,args.unit)))
+        print("\n".join(frame_row(row, color_on) for row in view(args.work,args.unit,mode=args.mode)))
         return
     print("\033[?1049h\033[?25l", end="", flush=True)
     seen, rows, next_poll = set(), [], 0
     try:
         while True:
             if time.monotonic() >= next_poll:
-                rows = view(args.work, args.unit, seen)
+                rows = view(args.work, args.unit, seen, args.mode)
                 next_poll = time.monotonic() + 2
             width, height = shutil.get_terminal_size((115, 36))
             shown = rows
