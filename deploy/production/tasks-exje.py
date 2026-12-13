@@ -1,4 +1,5 @@
 """Add read-only monitor routes to the existing site, preserving local settings."""
+import time
 import os
 from pathlib import Path
 import shutil
@@ -56,7 +57,52 @@ def routes(cache, location):
         location = location[:index]+public+location[index:]
     elif public not in location:
         raise ValueError("Нестандартный маршрут tasks.json. Изменений нет.")
+    download = r"""    ~^/river-range/(?<rr_basin>downloads/ru-[0-9]+-[0-9]+/[0-9]+\.gpkg)$ /$rr_basin;"""
+    if download not in cache:
+        if "downloads/" in cache or "rr_basin" in cache:
+            raise ValueError("Нестандартное правило скачивания")
+        marker = "    ~^/river-range/(?<rr_vendor>"
+        if cache.count(marker) != 1:
+            raise ValueError("Не найден список разрешённых путей")
+        cache = cache.replace(marker, download + "\n" + marker)
+    current = """    location = /river-range/current.json {
+        include /etc/nginx/river-range.proxy.conf;
+        proxy_cache_bypass 1;
+        proxy_no_cache 1;
+    }"""
+    files = """    location ^~ /river-range/downloads/ {
+        include /etc/nginx/river-range.proxy.conf;
+        proxy_cache_bypass 1;
+        proxy_no_cache 1;
+        proxy_buffering off;
+        add_header Content-Disposition attachment;
+    }"""
+    for block in (files, current):
+        if block not in location:
+            if block.splitlines()[0].strip() in location:
+                raise ValueError("Нестандартное правило " + block.splitlines()[0])
+            marker = "    # Stable paths"
+            if block == current:
+                marker = files
+            if location.count(marker) != 1:
+                raise ValueError("Не найдено место для маршрута")
+            location = location.replace(marker, block + "\n\n" + marker)
     return cache,location
+
+
+def probe():
+    paths = ("", "current.json", "downloads/ru-20261213-152244/2080068680.gpkg", "tasks.json")
+    for _ in range(10):
+        codes = [subprocess.check_output([
+            "curl", "--noproxy", "*", "--resolve", "uralla.ru:443:127.0.0.1",
+            "-sSI", "--max-time", "8", "-o", "/dev/null", "-w", "%{http_code}",
+            "https://uralla.ru/river-range/" + path], text=True) for path in paths]
+        if codes == ["401", "401", "401", "200"]:
+            print("Карта, current.json и GPKG требуют входа. Монитор доступен.")
+            return
+        time.sleep(1)
+    raise RuntimeError(dict(zip(paths,codes)))
+
 
 
 def main():
@@ -80,11 +126,16 @@ def main():
                 path.write_text(text)
             subprocess.run(["nginx","-t"],check=True)
             subprocess.run(["systemctl","reload","nginx"],check=True)
+            probe()
         except BaseException:
             for path in paths:
                 shutil.copy2(backup/path.name,path)
+            subprocess.run(["nginx","-t"],check=True)
+            subprocess.run(["systemctl","reload","nginx"],check=True)
             raise
-    print("Маршруты монитора готовы")
+    else:
+        probe()
+    print("Маршруты карты готовы")
 
 
 if __name__=="__main__":

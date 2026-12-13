@@ -105,6 +105,9 @@ http {{
                 self.assertEqual(get("tasks.json",False,"POST")[0],405)
                 for url in ("tasks.json/","tasks.js","current.json","map.js","index.html",""):
                     self.assertIn(get(url,False)[0],(401,404))
+                self.assertEqual(get("current.json",False)[0],401)
+                self.assertEqual(get("current.json"),(200,"BYPASS"))
+                self.assertEqual(get("current.json"),(200,"BYPASS"))
                 self.assertEqual(get("tasks.js")[0],200)
                 self.assertEqual(get("river-tiles/ru-1/subbasins.json")[0],200)
                 for path in ("downloads/ru-20261212-234500/index.gpkg", "downloads/a.gpkg", "data.gpkg", "monitor.json", "index/", ".env"):
