@@ -55,8 +55,21 @@ def fixture():
     )
 
 
-def make_gpkg(src):
-    rows, _ = fixture()
+def overlapping_forks(first=140000000):
+    # The first side channel joins the protected main stem of the second fork.
+    return graph([
+        (0, 1, first, "1", "А"),
+        (1, 2, 20000, "1", "А"),
+        (1, 3, 2000, "2", "ерик Б"),
+        (3, 2, 4000, "3", "В"),
+        (4, 5, 140000000, "3", "В"),
+        (5, 3, 4000, "3", "В"),
+        (5, 2, 2000, "4", "ерик Г"),
+    ])
+
+
+def make_gpkg(src, factory=fixture):
+    rows, _ = factory()
     srs = osr.SpatialReference()
     srs.ImportFromEPSG(4326)
     db = ogr.GetDriverByName("GPKG").CreateDataSource(str(src))
@@ -87,6 +100,52 @@ def make_gpkg(src):
 
 
 class Channels(unittest.TestCase):
+    def test_conflict_keeps_independent_gate(self):
+        rows, incoming = overlapping_forks()
+        report = trial.experiment(rows, incoming, {}, None)
+        self.assertEqual([g["side"] for g in report["gates"]], [7])
+        rejected, = report["rejected_gates"]
+        self.assertEqual(rejected["side"], 3)
+        conflict, = rejected["conflicts"]
+        self.assertEqual(conflict["fid"], 4)
+        self.assertGreater(conflict["old_raw"], conflict["trial_raw"])
+        changes = {e["fid"]: e for e in report["changes"]}
+        self.assertNotIn(4, changes)
+        self.assertEqual(changes[7]["new_km"], 2)
+
+    def test_required_fork_is_never_silently_removed(self):
+        rows, incoming = overlapping_forks()
+        with self.assertRaisesRegex(ValueError, "Контрольная развилка"):
+            trial.experiment(rows, incoming, {}, (1, 3))
+
+    def test_length_alone_blocks_cut(self):
+        rows, _ = overlapping_forks(1000)
+        accepted, rejected, metric, raw = trial.checked_gates(
+            rows, {}, [(1, 3, "auto")], {4}, None
+        )
+        self.assertEqual(accepted, [])
+        self.assertEqual(metric[4], rows[4][6] * 1000)
+        self.assertEqual(raw[4], rows[4][4])
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0]["conflicts"][0]["trial_raw"], raw[4])
+
+    def test_conflict_gpkg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dest = Path(tmp) / "src.gpkg", Path(tmp) / "out"
+            make_gpkg(src, overlapping_forks)
+            trial.run(src, dest, volga=False)
+            report = json.loads((dest / "comparison.json").read_text())
+            gate, = report["rejected_gates"]
+            self.assertEqual(gate["coordinates"], list(trial.ANCHOR))
+            self.assertTrue(gate["conflicts"][0]["coordinates"])
+            markers = json.loads((dest / "review.geojson").read_text())["features"]
+            marker, = [f for f in markers if f["properties"]["kind"] == "rejected_gate"]
+            self.assertEqual(marker["properties"]["way"], "2")
+            with sqlite3.connect(dest / "candidate.gpkg") as db:
+                self.assertEqual(db.execute(
+                    "SELECT raw_index, river_index, upstream_unique_km FROM osm_segments WHERE fid=4"
+                ).fetchone(), overlapping_forks()[0][4][4:7])
+
     def test_gate_and_return(self):
         rows, incoming = fixture()
         r = trial.experiment(rows, incoming, {}, (1, 3))

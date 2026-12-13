@@ -191,6 +191,56 @@ def cycle_diagnostics(rows):
     ]
 
 
+def checked_gates(rows, seeds, gates, keep, explicit):
+    """Retry only on protected changes. Never weaken the original protected set."""
+    def evaluate(selected):
+        trial = calculate(countergraph(rows, selected), seeds)
+        metric, raw, flags = trial[0], trial[1], trial[5]
+        del trial
+        conflicts = []
+        for f, r in rows.items():
+            if metric[f] > r[6] * 1000 + 1 or (flags[f] == "cycle_component") != (
+                r[9] == "cycle_component"
+            ):
+                raise ValueError(f"Изменилась цикличность или выросло накопление FID {f}")
+            if f in keep and (abs(metric[f] - r[6] * 1000) > 1 or raw[f] != r[4]):
+                conflicts.append(dict(fid=f, way=r[3], name=r[8], old_raw=r[4],
+                                      trial_raw=raw[f], old_km=r[6], trial_km=metric[f] / 1000))
+        return metric, raw, conflicts
+
+    metric, raw, conflicts = evaluate(gates)
+    if not conflicts:
+        return gates, [], metric, raw
+    del metric, raw, conflicts
+    accepted = []
+    rejected = []
+
+    def attempt(batch):
+        # Split failing batches. Each probe includes all previously accepted cuts.
+        if not batch:
+            return
+        conflicts = evaluate(accepted + batch)[2]
+        if not conflicts:
+            accepted.extend(batch)
+        elif len(batch) > 1:
+            mid = len(batch) // 2
+            attempt(batch[:mid])
+            attempt(batch[mid:])
+        else:
+            a, b, reason = batch[0]
+            if (a, b) == explicit:
+                raise ValueError(f"Контрольная развилка меняет защищённое русло {conflicts[0]}")
+            rejected.append(dict(parent=a, parent_way=rows[a][3], side=b, way=rows[b][3],
+                                 name=rows[b][8], reason=reason, conflicts=conflicts))
+
+    attempt([g for g in gates if g[:2] == explicit])
+    attempt(sorted(g for g in gates if g[:2] != explicit))
+    metric, raw, conflicts = evaluate(accepted)
+    if conflicts:
+        raise ValueError(f"Изменилось защищённое русло {conflicts[0]}")
+    return accepted, rejected, metric, raw
+
+
 def experiment(rows, incoming, hints, explicit):
     groups, details = classify(rows)
     eligible = {g for g, d in details.items() if d["kind"] in COMPLEX}
@@ -215,16 +265,7 @@ def experiment(rows, incoming, hints, explicit):
         ) != (r[4], r[5], r[9]):
             raise ValueError(f"Не воспроизведён исходный расчёт FID {f}")
     del old
-    trial = calculate(countergraph(rows, gates), seeds)
-    metric, raw, flags = trial[0], trial[1], trial[5]
-    del trial
-    for f, r in rows.items():
-        if metric[f] > r[6] * 1000 + 1 or (flags[f] == "cycle_component") != (
-            r[9] == "cycle_component"
-        ):
-            raise ValueError(f"Изменилась цикличность или выросло накопление FID {f}")
-        if f in keep and (abs(metric[f] - r[6] * 1000) > 1 or raw[f] != r[4]):
-            raise ValueError(f"Изменилось защищённое русло FID {f}")
+    gates, rejected, metric, raw = checked_gates(rows, seeds, gates, keep, explicit)
     # Separate the effect of removing block equality from changing inherited length.
     only_groups = ranks(
         rows, incoming, groups, eligible, {f: r[4] for f, r in rows.items()}, [], keep
@@ -276,6 +317,7 @@ def experiment(rows, incoming, hints, explicit):
         cycle_review=cycle_diagnostics(rows),
         ambiguous_forks=ambiguous,
         controls=dict(Counter(rows[f][8] for f in controls)),
+        rejected_gates=rejected,
         gates=[
             dict(parent=a, side=b, way=rows[b][3], reason=reason)
             for a, b, reason in gates
@@ -318,6 +360,26 @@ def run(path, dest, *, volga=True):
         points = []
         db = ogr.Open(str(target), 1)
         layer = db.GetLayerByName("osm_segments")
+        def coordinates(fid):
+            feature = layer.GetFeature(fid)
+            return first_point(feature.GetGeometryRef())
+
+        for gate in report["rejected_gates"]:
+            gate["coordinates"] = coordinates(gate["side"])
+            for conflict in gate["conflicts"]:
+                conflict["coordinates"] = coordinates(conflict["fid"])
+                points.append(dict(
+                    type="Feature",
+                    geometry=dict(type="Point", coordinates=gate["coordinates"]),
+                    properties=dict(kind="rejected_gate", gate=False, fid=gate["side"],
+                                    way=gate["way"], name=gate["name"],
+                                    parent=gate["parent"], protected_fid=conflict["fid"],
+                                    protected_way=conflict["way"], protected_name=conflict["name"],
+                                    old_raw=conflict["old_raw"], trial_raw=conflict["trial_raw"],
+                                    old_km=conflict["old_km"], trial_km=conflict["trial_km"]),
+                ))
+            print("Отменено разделение", gate["side"], gate["name"], gate["way"],
+                  gate["coordinates"], "защищённых сегментов:", len(gate["conflicts"]))
         for field in ("fork_baseline_rank", "fork_baseline_raw", "channel_class"):
             layer.CreateField(
                 ogr.FieldDefn(
