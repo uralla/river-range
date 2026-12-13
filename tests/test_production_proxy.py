@@ -2,6 +2,7 @@
 import http.client
 import http.server
 import os
+import runpy
 from pathlib import Path
 import shutil
 import socket
@@ -114,6 +115,23 @@ http {{
                     self.assertEqual(get(path)[0], 404)
                 for _ in range(2):
                     self.assertEqual(get("river-tiles/missing/7/2/3.mvt"), (503, "MISS"))
+                access = runpy.run_path(str(SOURCE/"tasks-exje.py"))["access"]
+                proxy = root/"river-range.proxy.conf"
+                private = proxy.read_text().replace(td + "/", "/etc/nginx/")
+                public = access(private, "public")
+                self.assertEqual(access(public, None), public)
+                self.assertEqual(access(public, "private"), private)
+                proxy.write_text(public.replace("/etc/nginx/", td + "/"))
+                proc.send_signal(1)
+                for _ in range(100):
+                    if all(get("",False)[0] == 200 for _ in range(10)):
+                        break
+                    time.sleep(.02)
+                for path in ("", "current.json", "tasks.json", "map.js", file, "river-tiles/ru-1/5/1/2.mvt"):
+                    self.assertEqual(get(path,False)[0],200,path)
+                for path in ("monitor.json", "index/", "data.gpkg", "downloads/a.gpkg"):
+                    self.assertEqual(get(path,False)[0],404)
+                self.assertEqual(get("",False,"POST")[0],405)
             finally:
                 proc.terminate()
                 proc.wait(timeout=5)

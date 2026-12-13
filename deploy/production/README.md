@@ -113,3 +113,11 @@ authorized_keys из /var/lib/river-range-tunnel/.ssh, затем только
 добавленную строку Include из sshd_config. Выполните
 `sudo sshd -t && sudo systemctl reload ssh`. Не восстанавливайте старую
 копию поверх более поздних правок. Сохраните данные и настройки других служб.
+
+## Доступ к готовой карте
+
+На exje от root команда `python3 tasks-exje.py --access public` отключает Basic Auth
+только у маршрутов River Range, включая скачивание опубликованных GPKG.
+`python3 tasks-exje.py --access private` возвращает запрос пароля. Файл паролей
+сохраняется, tasks.json доступен в обоих режимах. Без ключа режим сохраняется.
+Скрипт проверяет локальный HTTPS после reload и восстанавливает конфигурацию при ошибке.

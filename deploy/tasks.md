@@ -1,8 +1,8 @@
 # Задачи на карте
 
-Только /river-range/tasks.json доступен всем без пароля через GET и HEAD.
+В закрытом режиме только /river-range/tasks.json доступен всем без пароля через GET и HEAD.
 Сводка раскрывает состояние служб, загрузку, этапы расчётов и названия регионов.
-Карта, тайлы, файлы и остальные маршруты сохраняют авторизацию сайта.
+Доступ к карте и GPKG задаётся через tasks-exje.py --access public или private.
 
 На exje-bkp от uralla выполните в /mnt/nod/river-range/git
 `git pull --ff-only && bash deploy/production/tasks-bkp.sh`.

@@ -1,4 +1,6 @@
 """Add read-only monitor routes to the existing site, preserving local settings."""
+import argparse
+import re
 import time
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import tempfile
 from urllib.request import build_opener, ProxyHandler
 import json
 
+PROXY = Path("/etc/nginx/river-range.proxy.conf")
 CACHE = Path("/etc/nginx/conf.d/river-range-cache.conf")
 LOCATION = Path("/etc/nginx/river-range.location.conf")
 
@@ -90,15 +93,32 @@ def routes(cache, location):
     return cache,location
 
 
-def probe():
-    paths = ("", "current.json", "downloads/ru-20261213-152244/2080068680.gpkg", "tasks.json")
+def access(proxy, mode):
+    private = 'auth_basic "River Range";'
+    public = 'auth_basic off;'
+    lines = proxy.splitlines()
+    auth = [line for line in lines if line.strip().startswith("auth_basic ")]
+    if auth not in ([private], [public]) or any(item not in lines for item in (
+            'auth_basic_user_file /etc/nginx/river-range.htpasswd;',
+            'if ($request_method !~ ^(GET|HEAD)$) { return 405; }',
+            'if ($river_range_origin_uri = "") { return 404; }')):
+        raise ValueError("Нестандартные правила доступа River Range")
+    return proxy.replace(auth[0], {"public":public,"private":private,None:auth[0]}[mode], 1)
+
+
+def probe(public, download):
+    paths = ["", "current.json", "tasks.json", "monitor.json"]
+    expected = ["200" if public else "401"] * 2 + ["200", "404"]
+    if download:
+        paths.append(download)
+        expected.append("200" if public else "401")
     for _ in range(10):
         codes = [subprocess.check_output([
             "curl", "--noproxy", "*", "--resolve", "uralla.ru:443:127.0.0.1",
             "-sSI", "--max-time", "8", "-o", "/dev/null", "-w", "%{http_code}",
             "https://uralla.ru/river-range/" + path], text=True) for path in paths]
-        if codes == ["401", "401", "401", "200"]:
-            print("Карта, current.json и GPKG требуют входа. Монитор доступен.")
+        if codes == expected:
+            print("Карта без пароля" if public else "Карта требует входа", dict(zip(paths,codes)))
             return
         time.sleep(1)
     raise RuntimeError(dict(zip(paths,codes)))
@@ -106,6 +126,9 @@ def probe():
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--access", choices=("public","private"))
+    args = parser.parse_args()
     if os.geteuid():
         raise SystemExit("Запустите от root на exje")
     subprocess.run(["nginx","-t"],check=True)
@@ -113,20 +136,30 @@ def main():
     with opener.open("http://127.0.0.1:18084/tasks.json",timeout=6) as reply:
         if json.load(reply).get("schema")!=1:
             raise SystemExit("Сначала обновите exje-bkp")
-    paths = (CACHE,LOCATION)
+    download = None
+    with opener.open("http://127.0.0.1:18084/current.json", timeout=8) as reply:
+        meta = json.load(reply)
+    if meta.get("basins"):
+        release, basin = meta["release"], str(meta["basins"][0]["id"])
+        if not re.fullmatch(r"ru-[0-9]+-[0-9]+",release) or not re.fullmatch("[0-9]+",basin):
+            raise ValueError("Неизвестный выпуск")
+        download = f"downloads/{release}/{basin}.gpkg"
+    paths = (CACHE,LOCATION,PROXY)
     old = tuple(p.read_text() for p in paths)
-    new = routes(*old)
+    new = (*routes(*old[:2]), access(old[2],args.access))
+    public = "auth_basic off;" in new[2].splitlines()
     if old!=new:
         backup = Path(tempfile.mkdtemp(prefix="river-tasks-",dir="/root"))
         for path in paths:
             shutil.copy2(path,backup/path.name)
         print("Копии конфигурации",backup)
         try:
-            for path,text in zip(paths,new):
-                path.write_text(text)
+            for path,text,original in zip(paths,new,old):
+                if text != original:
+                    path.write_text(text)
             subprocess.run(["nginx","-t"],check=True)
             subprocess.run(["systemctl","reload","nginx"],check=True)
-            probe()
+            probe(public, download)
         except BaseException:
             for path in paths:
                 shutil.copy2(backup/path.name,path)
@@ -134,7 +167,7 @@ def main():
             subprocess.run(["systemctl","reload","nginx"],check=True)
             raise
     else:
-        probe()
+        probe(public, download)
     print("Маршруты карты готовы")
 
 
