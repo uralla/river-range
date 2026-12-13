@@ -21,6 +21,7 @@ import traceback
 from osgeo import ogr, gdal
 import prepare_planet as planet
 import volga_channels
+import basin_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -375,6 +376,7 @@ def build_map(base, entries, stamp, work=WORK):
         meta = read(manifest)
         meta.update(basins=catalog, minzoom=2, hasContext=(http / "qa-context.json").is_file(),
                     hasRelief=(http / "relief-tiles.json").is_file())
+        basin_catalog.publish(work, base, manifest, meta)
         save(manifest, meta)
         save(http / "current.json", meta)
         stage.rename(dest)
@@ -438,6 +440,7 @@ def main():
             if receipt.exists() and read(receipt) != inputs:
                 raise ValueError("Исходники изменились. Используйте отдельную сборку")
             save(receipt, inputs)
+            basin_catalog.use_masks(WORK, inputs, base / "masks")
             plan = masks(admin, hydro, base / "masks")
             ids = plan["ids"]
             if args.basin is not None and args.basin not in ids:

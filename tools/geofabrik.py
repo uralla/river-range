@@ -72,30 +72,72 @@ def size(url):
         return None
 
 
-def analyze(masks, ids, index, planet_size, probe=size):
-    catalog = regions(index)
+def analyze(masks, ids, index, planet_size, probe=size, cache=None):
+    signature = hashlib.sha256(json.dumps(index, sort_keys=True).encode()).hexdigest()
+    prior = night.read(cache) if cache and cache.is_file() else {}
+    saved = prior.get("rows", {}) if prior.get("index") == signature else {}
+    catalog = None
+    reused = 0
     basins, gaps, used = {}, [], set()
     for i, key in enumerate(ids, 1):
         path = masks / f"{key}.geojson"
-        data = night.read(path)["features"][0]["geometry"]
-        selected, rest = cover(polygon(data), catalog)
+        digest = night.sha(path)
+        row = saved.get(str(key))
+        if row and row["sha"] == digest:
+            reused += 1
+        else:
+            if catalog is None:
+                catalog = regions(index)
+            data = night.read(path)["features"][0]["geometry"]
+            selected, rest = cover(polygon(data), catalog)
+            row = saved[str(key)] = dict(sha=digest, regions=selected,
+                gap=None if rest is None else json.loads(rest.ExportToJson()))
+        selected, rest = row["regions"], row["gap"]
         used.update(selected)
-        basins[str(key)] = dict(regions=selected, complete=rest is None, mask_sha256=night.sha(path))
+        basins[str(key)] = dict(regions=selected, complete=rest is None, mask_sha256=digest)
         if rest is not None:
             gaps.append(dict(type="Feature", properties=dict(basin=str(key)),
-                             geometry=json.loads(rest.ExportToJson())))
+                             geometry=rest))
         if i % 100 == 0:
             night.say(f"Масок {i}/{len(ids)}")
+    if cache and reused != len(ids):
+        night.save(cache, dict(index=signature, rows=saved))
+    urls = {f["properties"]["id"]:f["properties"].get("urls",{}).get("pbf") for f in index["features"]}
     files = {}
     for name in sorted(used):
-        url = catalog[name][0]
+        url = urls[name]
         files[name] = dict(url=url, bytes=probe(url))
     known = sum(f["bytes"] or 0 for f in files.values())
     unknown = [k for k, f in files.items() if not f["bytes"]]
-    summary = dict(basins=len(ids), gaps=len(gaps), regions=len(files), known_bytes=known,
+    summary = dict(reused_masks=reused, basins=len(ids), gaps=len(gaps), regions=len(files), known_bytes=known,
                    unknown_sizes=unknown, planet_bytes=planet_size,
                    saving_bytes=planet_size-known if planet_size and not unknown and not gaps else None)
     return dict(summary=summary, files=files, basins=basins), dict(type="FeatureCollection", features=gaps)
+
+
+def check_gaps(report, gaps, base):
+    if not gaps["features"] or not (base / "waterways.gpkg").is_file():
+        return
+    receipt = night.read(base / "inputs.json")
+    if receipt["filter"] != night.planet.WATERWAY:
+        raise ValueError("Другой фильтр эталона Planet")
+    db = ogr.Open(str(base / "waterways.gpkg"))
+    layer = db.GetLayerByName("waterways")
+    if layer is None or layer.GetFeatureCount() <= 0:
+        raise ValueError("Нет водотоков эталона")
+    for item in gaps["features"]:
+        key = item["properties"]["basin"]
+        shape = polygon(item["geometry"])
+        layer.SetSpatialFilter(shape)
+        hits = 0
+        for row in layer:
+            part = row.GetGeometryRef().Intersection(shape)
+            if part is None:
+                raise ValueError(f"Ошибка пересечения {key}")
+            if any(night.lines(part)):
+                hits += 1
+        report["basins"][key]["gap_review"] = dict(planet=receipt["osm"], lines=hits)
+        night.say(f"Пробел {key}: линий Planet {hits}. Проверка относится только к эталону.")
 
 
 def acquire(report, keys, masks, tmp):
@@ -104,7 +146,8 @@ def acquire(report, keys, masks, tmp):
     wanted = set()
     for key in keys:
         row = report["basins"][str(key)]
-        if not row["complete"] or not row["regions"] or row["mask_sha256"] != night.sha(masks / f"{key}.geojson"):
+        if ((not row["complete"] and row.get("gap_review", {}).get("lines") != 0)
+                or not row["regions"] or row["mask_sha256"] != night.sha(masks / f"{key}.geojson")):
             raise ValueError(f"Маска {key} изменилась или покрыта не полностью")
         wanted.update(row["regions"])
     sources = {}
@@ -139,7 +182,7 @@ def trial(root, masks, report, keys):
     # Independent work tree and no publication. Reuse the national job's lock policy.
     cfg = night.ROOT.parent / "backend-config.json"
     if not cfg.is_file():
-        cfg = masks.parent / "guard.json"
+        cfg = night.WORK / "national" / root.name / "guard.json"
     manager = night.Manager(cfg)
     python = next((p for p in [*sorted((night.WORK / "runtime").glob("*/venv/bin/python")),
                               night.WORK / "quality-venv/bin/python", Path(sys.executable)]
@@ -179,7 +222,16 @@ def main():
     args = parser.parse_args()
     gdal.UseExceptions()
     ogr.UseExceptions()
-    masks = night.WORK / "national" / args.snapshot / "masks"
+    base = night.WORK / "national" / args.snapshot
+    static = night.basin_catalog.current(night.WORK)
+    if static:
+        ref = night.read(static / "source.json")["static"]
+        if ref["boundaries"] != night.planet.NE_SHA256 or any(
+            night.sha(night.WORK / "data/static" / name) != checksum
+            for name,checksum in ref.items() if name.endswith(".gpkg")
+        ):
+            raise ValueError("Изменились статические слои. Обновите справочник бассейнов.")
+    masks = (static or base) / "masks"
     ids = night.read(masks / "plan.json")["ids"]
     root = night.WORK / "geofabrik" / args.snapshot
     root.mkdir(exist_ok=True, parents=True)
@@ -194,7 +246,11 @@ def main():
         keys = ids if args.basin is None else [args.basin]
         if args.basin is not None and args.basin not in ids:
             parser.error("Бассейна нет в плане")
-        report, gaps = analyze(masks, keys, index, planet.stat().st_size if planet.exists() else None)
+        report, gaps = analyze(masks, keys, index, planet.stat().st_size if planet.exists() else None,
+                               cache=static / "geofabrik.json" if static else None)
+        if not static or ((base / "inputs.json").exists() and night.basin_catalog.current(
+                night.WORK, night.read(base / "inputs.json")) == static):
+            check_gaps(report, gaps, base)
         name = f"coverage-{args.basin}" if args.basin else "coverage"
         night.save(root / (name + ".json"), report)
         night.save(root / (name + "-gaps.geojson"), gaps)

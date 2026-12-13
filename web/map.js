@@ -114,8 +114,17 @@ function message(text) { status.textContent = text; }
 // HydroBASINS terminal IDs do not carry human names. Name only verified basins.
 const basinNames = new Map([["2080068680", "Бассейн Волги"]]);
 
+let subbasinCatalog = {};
 function basinLabel(mode, id) {
   id = String(id ?? "");
+  const entry = mode === "sub" && subbasinCatalog[id];
+  if (entry) {
+    const [river, status, root, main, quality] = entry;
+    const label = (name, state) => !name ? "требует проверки" :
+      state === "verified" ? name : name + (state === "osm_crossing" ? " (по OSM)" : " (предварительно)");
+    return {id, title: "Суббассейн · " + label(river, status),
+            parent: "Основной бассейн: " + label(main, quality) + " · " + root};
+  }
   return {title: mode === "macro" ? basinNames.get(id) || "Крупный бассейн" : "Суббассейн",
           id};
 }
@@ -374,6 +383,12 @@ async function start() {
   if (!safeRelease.test(release)) throw new Error("Некорректный манифест выпуска");
   current = release === latest.release ? latest : await json(`river-tiles/${release}/manifest.json`);
   if (current.release !== release) throw new Error("Некорректный манифест выпуска");
+  if (current.subbasinCatalog) {
+    subbasinCatalog = await json(`river-tiles/${release}/subbasins.json`).catch(error => {
+      console.warn("Справочник суббассейнов недоступен", error);
+      return {};
+    });
+  }
   showAudit ||= current.audit_kind === "rank-comparison";
   const context = (!national || current.hasContext) && (current.audit_kind === "rank-comparison" || current.basin_clip || (current.progressive_ranks && latest.audit_kind === "rank-comparison")) ?
     await fetch(absolute("qa-context.json"), {cache:"no-cache", signal:AbortSignal.timeout(3500)})
@@ -657,6 +672,7 @@ async function start() {
       const basin = basinAt(e.point);
       if (!feature) {
         if (basin) show(e.lngLat, basin.title, [
+          ...(basin.parent ? [basin.parent] : []),
           ...(basin.id ? [`HydroBASINS ID: ${basin.id}`] : []),
           `${e.lngLat.lat.toFixed(5)}, ${e.lngLat.lng.toFixed(5)}`
         ]);
@@ -692,7 +708,10 @@ async function start() {
         `Слой: ${names[p.waterway] || p.waterway || "нет"} · OSM ID: ${p.osm_id || "нет"}`
       ];
       if (p.intermittent === "yes") lines.push("Пересыхающий водоток");
-      if (basin) lines.push(basin.title);
+      if (basin) {
+        lines.push(basin.title + " · " + basin.id);
+        if (basin.parent) lines.push(basin.parent);
+      }
       if (p.basin_id) lines.push(`${context ? "ID водосбора в расчёте" : "Суббассейн"}: ${p.basin_id}`);
       else if (coverage) lines.push("Суббассейн: не вычислялся в этом выпуске");
       if (p.isolated === 1) lines.push("На обоих концах нет стыков в этом расчёте.");
