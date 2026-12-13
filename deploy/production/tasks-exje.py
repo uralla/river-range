@@ -22,17 +22,40 @@ def routes(cache, location):
             cache = cache.replace(anchor,anchor+"\n"+rule)
     if r"subbasins\.json" not in cache:
         cache=cache.replace(r"manifest\.json|audit",r"manifest\.json|subbasins\.json|audit")
-    if "location = /river-range/tasks.json" not in location:
-        index = location.index("\n",location.index(start))
-        # Insert after parent's proxy include and directives, before the next location.
-        index = location.index("    location ",index)
-        location = location[:index]+"""    location = /river-range/tasks.json {
+    previous = """    location = /river-range/tasks.json {
         include /etc/nginx/river-range.proxy.conf;
         proxy_cache_bypass 1;
         proxy_no_cache 1;
     }
 
-"""+location[index:]
+"""
+    public = """    location = /river-range/tasks.json {
+        auth_basic off;
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        if ($river_range_origin_uri != "/tasks.json") { return 404; }
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header Connection close;
+        proxy_pass http://127.0.0.1:18084$river_range_origin_uri;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 5s;
+        proxy_cache off;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-store" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header X-Content-Type-Options nosniff always;
+    }
+
+"""
+    if previous in location:
+        location = location.replace(previous,public,1)
+    elif "location = /river-range/tasks.json" not in location:
+        index = location.index("    location ",location.index(start))
+        location = location[:index]+public+location[index:]
+    elif public not in location:
+        raise ValueError("Нестандартный маршрут tasks.json. Изменений нет.")
     return cache,location
 
 

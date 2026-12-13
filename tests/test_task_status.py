@@ -54,6 +54,16 @@ class Status(unittest.TestCase):
         self.assertEqual(item["seconds"],25)
         self.assertEqual(item["state"],"failed")
 
+    def test_newest_first_history(self):
+        rows = [(0,"Started ",1),(1,"Failed with result ",1),(13,"Started ",1),
+                (2456,"Failed with result ",1),(2460,"Started ",1),
+                (2465,"Started ",2),(2481,"Stopped ",2),(2500,"Failed with result ",2)]
+        lines = "\n".join(json.dumps(dict(USER_UNIT="river-range-basins.service",
+            MESSAGE=msg,__REALTIME_TIMESTAMP=(t+1000)*1000000,_BOOT_ID=str(boot)))
+            for t,msg,boot in reversed(rows))
+        with patch.object(tasks.monitor,"command",return_value=(lines,"")):
+            self.assertEqual([x["seconds"] for x in tasks.recent_units()],[1,2443,16,None])
+
     def test_missing_data(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(tasks.monitor,"unit_snapshot",return_value=({},"")):
             root=Path(tmp)

@@ -215,18 +215,24 @@ def recent_units():
     text,_ = monitor.command("journalctl","--user","--no-pager","-o","json",
         "--output-fields=MESSAGE,USER_UNIT","--since=7 days ago","-n","120",
         "_COMM=systemd","--grep=river-range-")
+    # journalctl --grep -n may return the newest event first. Pair only
+    # chronological starts and stops from the same boot.
+    events = []
     for line in text.splitlines():
         try:
             row = json.loads(line)
             msg = row["MESSAGE"]
-            when = int(row["__REALTIME_TIMESTAMP"])//1000000
+            stamp = int(row["__REALTIME_TIMESTAMP"])
             key = re.search(r"river-range-([a-z-]+)\.service",row.get("USER_UNIT") or msg)[1]
         except (ValueError,TypeError,KeyError):
             continue
         if key not in TITLES or key in ("local-rivers","local-relief"):
             continue
+        events.append((stamp,row.get("_BOOT_ID"),key,msg))
+    for stamp,boot,key,msg in sorted(events,key=lambda event:event[0]):
+        when = stamp//1000000
         if msg.startswith("Started "):
-            starts[key] = when
+            starts[boot,key] = when
             continue
         if "Failed with result" in msg:
             status = "failed"
@@ -236,12 +242,12 @@ def recent_units():
             status = "complete"
         else:
             continue
-        start = starts.pop(key,None)
+        start = starts.pop((boot,key),None)
         if items and not start and items[-1]["title"]==TITLES[key] and when-items[-1]["at"]<=1:
             if status=="interrupted":
                 items[-1]["state"]=status
             continue
-        items.append(dict(title=TITLES[key],at=when,state=status,seconds=when-start if start else None))
+        items.append(dict(title=TITLES[key],at=when,state=status,seconds=number(when-start) if start is not None else None))
     return items[-15:]
 
 

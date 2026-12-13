@@ -13,7 +13,7 @@
   };
   let tab = "active", data, timer, request;
   const stamp = t => t ? new Date(t*1000).toLocaleString("ru-RU") : "—";
-  const duration = seconds => [Math.floor(seconds/3600), Math.floor(seconds/60)%60, Math.floor(seconds)%60]
+  const duration = seconds => !Number.isFinite(seconds) || seconds<0 ? "—" : [Math.floor(seconds/3600), Math.floor(seconds/60)%60, Math.floor(seconds)%60]
     .map(x => String(x).padStart(2,"0")).join(":");
   const bytes = n => n >= 2**30 ? (n/2**30).toFixed(1)+" ГиБ" : (n/2**20).toFixed(1)+" МиБ";
   function node(parent, tag, text, cls="") {
@@ -69,7 +69,7 @@
       if (!data[tab].length) card(tab==="history" ? "Нет записей" : "Очередь пуста");
       for (const t of data[tab]) {
         const box = stateCard((t.id ? "#"+t.id+" · " : "")+t.title,t.state);
-        detail(box,t.at && stamp(t.at), t.seconds!=null ? duration(t.seconds) : "",t.reason,
+        detail(box,t.at && stamp(t.at), t.seconds>=0 && t.seconds!=null ? duration(t.seconds) : "",t.reason,
                t.retry_at && "повтор после "+stamp(t.retry_at));
       }
     } else if (tab==="sources") {

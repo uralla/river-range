@@ -35,14 +35,14 @@ footer a,.ranked-download[href] {color:#11685d}
 #tasks[open] {display:flex;flex-direction:column}
 #tasks::backdrop {background:#0b292e6e}
 #tasks h2 {margin:0;font-size:1.35rem}
-.task-head,#task-nav {display:flex;background:white;align-items:center;padding:1rem 1.15rem;gap:.35rem;justify-content:space-between}
+.task-head,#task-nav {flex:none;display:flex;background:white;align-items:center;padding:1rem 1.15rem;gap:.35rem;justify-content:space-between}
 #tasks-time,.task-detail {font-size:.82rem;color:#486269;overflow-wrap:anywhere}
 #tasks button {cursor:pointer;border:none}
 #tasks-close {font-size:1.6rem;line-height:1;width:2.4rem;height:2.4rem;background:#edf3f2;border-radius:50%}
-#task-nav {justify-content:start;padding:0 1rem;overflow:auto;flex-wrap:wrap;border-bottom:1px solid #d6e1df}
+#task-nav {justify-content:start;padding:0 1rem;flex-wrap:wrap;border-bottom:1px solid #d6e1df}
 #task-nav button {font-size:.875rem;white-space:nowrap;padding:.55rem .48rem;border-radius:0;border-bottom:3px solid transparent}
 #task-nav button[aria-pressed=true] {border-bottom-color:#11685d;color:#11685d;font-weight:650}
-.task-scroll {overflow:auto;padding:1rem;min-height:min(20rem,45vh);overscroll-behavior:contain}
+.task-scroll {flex:1 1 auto;min-height:0;overflow:auto;padding:1rem;overscroll-behavior:contain}
 .task-card {background:white;border:1px solid #dfe9e6;border-radius:.7rem;padding:.85rem 1rem;display:grid;gap:.38rem;margin-bottom:.6rem;overflow-wrap:anywhere}
 .task-card:last-child {margin:0}
 .task-name {display:flex;justify-content:space-between;align-items:baseline;gap:.5em;flex-wrap:wrap}
@@ -55,4 +55,8 @@ footer a,.ranked-download[href] {color:#11685d}
   #task-nav {padding:0 .45rem;gap:0}
   #task-nav button {padding:.4rem;font-size:.82rem}
   .task-scroll {padding:.6rem}
+}
+@media (max-height:420px) {
+  #task-nav {flex-wrap:nowrap;overflow-x:auto}
+  .task-head {padding:.4rem .8rem}
 }

@@ -64,10 +64,10 @@ http {{
 """)
             proc = subprocess.Popen([NGINX, "-e", "stderr", "-p", td, "-c", "nginx.conf"])
             try:
-                def get(path, auth=True):
+                def get(path, auth=True, method="GET"):
                     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
                     headers = {"Authorization": "Basic dTpw", "Cookie": "secret=1"} if auth else {}
-                    conn.request("GET", "/river-range/" + path, headers=headers)
+                    conn.request(method, "/river-range/" + path, headers=headers)
                     resp = conn.getresponse()
                     resp.read()
                     conn.close()
@@ -96,9 +96,15 @@ http {{
                 self.assertEqual(get(file), (200, "BYPASS"))
                 self.assertEqual(get(file), (200, "BYPASS"))
                 self.assertEqual(len(requests), 8)
-                self.assertEqual(get("tasks.json", False)[0],401)
-                self.assertEqual(get("tasks.json"),(200,"BYPASS"))
-                self.assertEqual(get("tasks.json?fresh=1"),(200,"BYPASS"))
+                for url in ("tasks.json","tasks.json?fresh=1"):
+                    self.assertEqual(get(url,False),(200,None))
+                    self.assertEqual(requests[-1],("/tasks.json",None,None))
+                self.assertEqual(len(requests),10)
+                self.assertEqual(get("tasks.json"),(200,None))
+                self.assertEqual(requests[-1],("/tasks.json",None,None))
+                self.assertEqual(get("tasks.json",False,"POST")[0],405)
+                for url in ("tasks.json/","tasks.js","current.json","map.js","index.html",""):
+                    self.assertIn(get(url,False)[0],(401,404))
                 self.assertEqual(get("tasks.js")[0],200)
                 self.assertEqual(get("river-tiles/ru-1/subbasins.json")[0],200)
                 for path in ("downloads/ru-20261212-234500/index.gpkg", "downloads/a.gpkg", "data.gpkg", "monitor.json", "index/", ".env"):
