@@ -50,6 +50,16 @@ footer a,.ranked-download[href] {color:#11685d}
 #tasks-alert,.task-mark.bad,#tasks-time.bad {color:#993d19}
 #tasks-alert {background:#ffefd9;border-radius:.45rem;padding:.65rem;margin-bottom:.75rem}
 .task-card progress {width:100%;height:.65rem;accent-color:#147d70}
+.task-disk {display:grid;gap:.28rem;border-top:1px solid #e4edec;padding-top:.55rem;margin-top:.25rem;font-size:.9rem}
+.task-disk .task-name {gap:.15rem .5rem}
+.task-disk progress {appearance:none;border:0;border-radius:1rem;background:#e4edec;overflow:hidden;height:.45rem;--fill:#147d70}
+.task-disk progress::-webkit-progress-bar {background:#e4edec}
+.task-disk progress::-webkit-progress-value {background:var(--fill)}
+.task-disk progress::-moz-progress-bar {background:var(--fill)}
+.task-disk[data-state=warning] progress {--fill:#e3b317}
+.task-disk[data-state=warning] .task-mark {color:#806000}
+.task-disk[data-state=critical] progress {--fill:#c33432}
+.task-disk[data-state=critical] .task-mark {color:#a12725}
 .task-log {border-top:1px solid #e4edec;padding-top:.45rem;line-height:1.65;font-size:.82rem;white-space:pre-line}
 @media (max-width:520px) {
   #task-nav {padding:0 .45rem;gap:0}

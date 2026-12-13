@@ -71,3 +71,33 @@ class Status(unittest.TestCase):
             self.assertIn("Garmin",data["unavailable"])
             self.assertIn("Тайлы",data["unavailable"])
             self.assertFalse((root/"missing").exists())
+
+    def test_disk_levels(self):
+        from types import SimpleNamespace
+        monitor = tasks.monitor
+        def usage(used):
+            return SimpleNamespace(total=105, used=used, free=100-used)
+        with patch.object(monitor.os.path, "ismount", return_value=True) as mounted, \
+                patch.object(monitor.shutil, "disk_usage", side_effect=[usage(90),usage(95),usage(96)]*2):
+            data = tasks.resources(Path("/mnt/nod/river-range/work"))
+            mounted.assert_called_once_with("/mnt/GDI")
+            self.assertEqual(data["gdi_free"],4)
+            self.assertEqual(data["disks"]["GDI"]["total"],105)
+            self.assertEqual([d["state"] for d in data["disks"].values()],["ok","warning","critical"])
+            rows = list(monitor.disk_rows(Path("/mnt/nod")))
+            self.assertIn("1;33m",monitor.frame_row(rows[1],True))
+            self.assertIn("1;31m",monitor.frame_row(rows[2],True))
+
+    def test_missing_gdi(self):
+        monitor = tasks.monitor
+        with patch.object(monitor.os.path, "ismount", return_value=False), \
+                patch.object(monitor.shutil,"disk_usage",wraps=monitor.shutil.disk_usage) as usage:
+            data = tasks.resources(Path("/"))
+            self.assertEqual(usage.call_count,2)
+            self.assertIsNone(data["gdi_free"])
+            self.assertEqual(data["disks"]["GDI"],dict(state="unmounted"))
+        with patch.object(monitor.os.path,"ismount", return_value=True), \
+                patch.object(monitor.shutil,"disk_usage",side_effect=PermissionError):
+            data = tasks.resources(Path("/"))
+            self.assertEqual(data["disks"]["GDI"],dict(state="unavailable"))
+            self.assertGreater(data["ram_total"],0)

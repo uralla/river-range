@@ -4,7 +4,6 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import time
 
@@ -259,8 +258,9 @@ def resources(work):
     load = round(100*(1-(idle-prev[1])/(total-prev[0])),1) if prev and total>prev[0] else None
     ram = {line.split(":")[0]:int(line.split()[1])*1024 for line in
            Path("/proc/meminfo").read_text().splitlines() if line.startswith(("MemTotal:","MemAvailable:"))}
+    disks = monitor.disks(work)
     return dict(cpu_percent=load, ram_used=ram["MemTotal"]-ram["MemAvailable"], ram_total=ram["MemTotal"],
-                ssd_free=shutil.disk_usage("/").free, nod_free=shutil.disk_usage(work).free)
+                disks=disks, **{name.lower()+"_free": row.get("free") for name, row in disks.items()})
 
 
 def sample(work, store, cache=Path("/mnt/nod/geofabrik"), garmin_db=Path("/mnt/nod/garmin_dev/state/history.sqlite3")):

@@ -194,6 +194,38 @@ def tile_rows(work):
     return rows + ["  Не задан выпуск или каталог недоступен"]
 
 
+def disks(work):
+    result = {}
+    for label, path in (("SSD", "/"), ("NOD", work), ("GDI", "/mnt/GDI")):
+        try:
+            if label == "GDI" and not os.path.ismount(path):
+                result[label] = dict(state="unmounted")
+                continue
+            usage = shutil.disk_usage(path)
+            capacity = usage.used + usage.free
+            if capacity <= 0 or usage.total <= 0:
+                raise ValueError
+            # As in df, reserved blocks are unavailable to the service account.
+            percent = 100 * usage.used / capacity
+            state = "critical" if percent > 95 else "warning" if percent > 90 else "ok"
+            result[label] = dict(free=usage.free, total=usage.total,
+                                 percent=round(percent, 1), state=state)
+        except (OSError, ValueError):
+            result[label] = dict(state="unavailable")
+    return result
+
+
+def disk_rows(work):
+    for label, disk in disks(work).items():
+        state = disk["state"]
+        if "free" not in disk:
+            yield label + (" · не подключён" if state == "unmounted" else " · нет данных")
+            continue
+        level = {"ok":"", "warning":" · мало места", "critical":" · критично"}[state]
+        yield (f"{label} · свободно {human(disk['free'])} / {human(disk['total'])}"
+               f" · занято {disk['percent']:.1f}%{level}")
+
+
 def resources(work):
     rows = []
     try:
@@ -203,10 +235,10 @@ def resources(work):
         prev = STATS.get("cpu")
         STATS["cpu"] = total,idle
         load = f"{100*(1-(idle-prev[1])/(total-prev[0])):.0f}%" if prev and total>prev[0] else "—"
-        rows.append(f"CPU {load} · RAM {human(mem['MemTotal']-mem['MemAvailable'])} / {human(mem['MemTotal'])}"
-                    f" · свободно SSD {human(shutil.disk_usage('/').free)} · NOD {human(shutil.disk_usage(work).free)}")
+        rows.append(f"CPU {load} · RAM {human(mem['MemTotal']-mem['MemAvailable'])} / {human(mem['MemTotal'])}")
     except (OSError,KeyError,ValueError):
         rows.append("Ресурсы недоступны")
+    rows.extend(disk_rows(work))
     return rows
 
 
@@ -432,6 +464,11 @@ def style_row(line, enabled):
     def paint(value, kind):
         return f"\033[{PALETTE[kind]}m{value}{RESET}"
 
+    if line.startswith(("SSD · ", "NOD · ", "GDI · ")):
+        if line.endswith("критично"):
+            return paint(line, "error")
+        if line.endswith(("мало места", "не подключён", "нет данных")):
+            return paint(line, "wait")
     if line.startswith(("River Range", "СЛУЖБЫ /", "КАРТА /", "ЖУРНАЛ ")):
         return paint(line, "heading")
     if line.lstrip().startswith(("Последняя ошибка", "Traceback", "Сверка остановлена")):

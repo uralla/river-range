@@ -37,6 +37,23 @@
     const text = parts.filter(Boolean).join("  ·  ");
     if (text) node(box,"div",text,"task-detail");
   };
+  function diskRow(box, name, disk) {
+    const row = node(box,"div","","task-disk");
+    const line = node(row,"div","","task-name");
+    node(line,"strong",name);
+    if (disk.free == null) {
+      node(line,"span",disk.state==="unmounted" ? "Не подключён" : "Нет данных","task-mark bad");
+      return;
+    }
+    const label = {warning:"Мало места · ",critical:"Критично · "}[disk.state] || "";
+    row.dataset.state = disk.state;
+    node(line,"span",label+disk.percent+"% занято","task-mark");
+    const bar = node(row,"progress","");
+    bar.max = 100;
+    bar.value = disk.percent;
+    bar.setAttribute("aria-label","Занято на "+name);
+    detail(row,"Свободно "+bytes(disk.free)+" из "+bytes(disk.total));
+  }
   function render() {
     if (!data) return;
     for (const button of nav.children) {
@@ -90,8 +107,12 @@
     } else {
       const s=data.server;
       const box = card("exje-bkp",s.cpu_percent!=null?"CPU "+s.cpu_percent+"%":"");
-      if (s.ram_total) detail(box,"RAM "+bytes(s.ram_used)+" / "+bytes(s.ram_total),
-        "Свободно на SSD "+bytes(s.ssd_free),"на NOD "+bytes(s.nod_free));
+      if (s.ram_total) detail(box,"RAM "+bytes(s.ram_used)+" / "+bytes(s.ram_total));
+      if (s.disks) {
+        for (const [name,disk] of Object.entries(s.disks)) diskRow(box,name,disk);
+      } else if (s.ssd_free!=null && s.nod_free!=null) {
+        detail(box,"Свободно на SSD "+bytes(s.ssd_free),"на NOD "+bytes(s.nod_free));
+      }
       stateCard("Сервер карты",s.map);
       stateCard("SSH-туннель",s.tunnel);
       stateCard("Планировщик Garmin",s.daemon);
