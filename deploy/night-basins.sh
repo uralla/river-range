@@ -7,7 +7,14 @@ if [[ "$repo" == /mnt/nod/* ]]; then
 fi
 for tool in ogr2ogr osmium curl; do command -v "$tool" >/dev/null; done
 /usr/bin/python3 -c 'from osgeo import ogr,gdal'
-systemd-run --user --collect --unit=river-range-basins --working-directory="$repo" \
+script=night_basins.py
+unit=river-range-basins
+if [[ ${1:-} == --geofabrik ]]; then
+    shift
+    script=geofabrik.py
+    unit=river-range-geofabrik
+fi
+systemd-run --user --collect --unit="$unit" --working-directory="$repo" \
     -p Nice=12 -p IOSchedulingClass=idle -p UMask=0077 \
-    /usr/bin/python3 -u "$repo/tools/night_basins.py" "$@"
-echo 'Журнал: journalctl --user -fu river-range-basins.service -o cat'
+    /usr/bin/python3 -u "$repo/tools/$script" "$@"
+echo "Журнал: journalctl --user -fu ${unit}.service -o cat"

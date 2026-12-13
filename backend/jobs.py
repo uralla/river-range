@@ -22,6 +22,23 @@ else:
     from osm_snapshot import read_pbf_snapshot
 
 
+SHARED = Path("/mnt/nod/geofabrik")
+GARMIN_RUSSIA = Path("/mnt/nod/garmin_dev/input/russia-latest.osm.pbf")
+
+
+def shared_russia(source, backend):
+    if source != GARMIN_RUSSIA or not (SHARED / "enabled").is_file():
+        return source
+    pin = backend / "sources" / source.name
+    result = subprocess.check_output(
+        ["/usr/bin/python3", SHARED / "git/sources.py", "get",
+         "https://download.geofabrik.de/russia-latest.osm.pbf",
+         "--seed", source, "--pin", pin], text=True)
+    info = json.loads(result)
+    print(f"Geofabrik {info['timestamp']} {info['action']}", flush=True)
+    return pin
+
+
 REGIONS = ("eu", "si", "as", "ar")
 RANKED = Path("01-ranked/01-ranked.gpkg")
 RESULT_MARKER = "river-candidate.json"
@@ -155,10 +172,17 @@ def _rivers(repo: Path, cfg: dict, root: Path, python: Path, backend: Path, fold
             force: bool) -> dict:
     # Missing static data must fail before expensive extraction begins.
     hydro = _hydro_paths(root / "work")
-    pbf = Path(cfg["pbf"])
-    identity = _extract_input(repo, pbf)
+    pbf = shared_russia(Path(cfg["pbf"]), backend)
+    def identify():
+        item = _extract_input(repo, pbf)
+        if pbf != Path(cfg["pbf"]):
+            # Adding/removing another hard link changes ctime without changing PBF.
+            item["stat"].pop("ctime_ns", None)
+        return item
+
+    identity = identify()
     osm_snapshot = read_pbf_snapshot(Path(identity["source"]))
-    if identity != _extract_input(repo, pbf):
+    if identity != identify():
         raise ValueError("OSM PBF изменился при чтении метаданных снимка.")
     raw = None if force else _cached_raw(backend, identity)
     reused = raw is not None
@@ -169,7 +193,7 @@ def _rivers(repo: Path, cfg: dict, root: Path, python: Path, backend: Path, fold
         raw = folder / "waterways.gpkg"
         print(f"[1/5] Извлекаю водотоки из {identity['source']}", flush=True)
         _command(python, repo / "extract_waterways.py", identity["source"], raw, cwd=root)
-        if identity != _extract_input(repo, pbf):
+        if identity != identify():
             raise ValueError("OSM PBF или скрипт извлечения изменились. Кэш не обновлён.")
         if not _valid_raw(raw):
             raise ValueError(f"Извлечение не оставило пригодный waterways (EPSG:4326, сезонность): {raw}")

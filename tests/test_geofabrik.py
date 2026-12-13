@@ -1,0 +1,58 @@
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import geofabrik as gf
+from backend import jobs
+
+
+def feature(name, west, east):
+    return dict(type="Feature", properties=dict(id=name, parent="asia", urls=dict(pbf=name)),
+                geometry=dict(type="Polygon", coordinates=[[[west,0],[east,0],[east,1],[west,1],[west,0]]]))
+
+
+class Coverage(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.index = dict(features=[feature("russia",0,2),feature("china",1,3)])
+        for k, east in enumerate([2,3,4], 1):
+            (self.root / f"{k}.geojson").write_text(json.dumps(dict(features=[feature("test",0,east)])))
+        (self.root / "enabled").touch()
+
+    def test_union_no_double_count(self):
+        report, gaps = gf.analyze(self.root,[1,2],self.index,100,lambda _:10)
+        self.assertEqual(report["basins"]["1"]["regions"],["russia"])
+        self.assertEqual(report["basins"]["2"]["regions"],["russia","china"])
+        self.assertEqual(report["summary"]["saving_bytes"],80)
+        self.assertFalse(gaps["features"])
+
+    def test_gap_blocks_before_download(self):
+        report, gaps = gf.analyze(self.root,[3],self.index,100,lambda _:10)
+        self.assertEqual(len(gaps["features"]),1)
+        self.assertIsNone(report["summary"]["saving_bytes"])
+        with patch.object(gf, "CACHE", self.root), patch.object(gf.subprocess,"check_output") as run:
+            with self.assertRaises(ValueError):
+                gf.acquire(report,[3],self.root,self.root)
+            run.assert_not_called()
+
+    def test_mixed_snapshot(self):
+        report,_ = gf.analyze(self.root,[2],self.index,100,lambda _:None)
+        self.assertIsNone(report["summary"]["saving_bytes"])
+        with patch.object(gf,"CACHE",self.root), patch.object(gf.subprocess,"check_output",
+                side_effect=[json.dumps(dict(timestamp=k,md5="digest")) for k in ("a","b")]):
+            with self.assertRaisesRegex(ValueError,"Разные метки"):
+                gf.acquire(report,[2],self.root,self.root)
+
+    def test_pin_only_standard_source(self):
+        with patch.object(jobs,"SHARED",self.root), patch.object(jobs.subprocess,"check_output",
+                return_value='{"timestamp":"date","action":"reused"}') as run:
+            self.assertEqual(jobs.shared_russia(self.root,self.root),self.root)
+            result=jobs.shared_russia(jobs.GARMIN_RUSSIA,self.root)
+            self.assertEqual(result.parent,self.root/"sources")
+            self.assertEqual(run.call_count,1)

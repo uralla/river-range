@@ -56,6 +56,10 @@ PAGES = {
               "/usr/bin/python3","-u",str(ROOT/"tools/prepare_planet.py"),"--snapshot","latest","--world-only")),
         "3": ("Журнал загрузки", ("journalctl","--user","-u","river-range-planet-download.service","-n","50","--no-pager")),
         "4": ("Журнал системной загрузки", ("journalctl","-u",PLANET,"-n","50","--no-pager")),
+        "5": ("Общий кэш Geofabrik", ("geofabrik",)),
+        "6": ("Проверить охват без PBF", job("river-range-coverage.service",
+              "/usr/bin/python3", "-u", str(ROOT/"tools/geofabrik.py"))),
+        "7": ("Журнал охвата", ("journalctl","--user","-u","river-range-coverage.service","-n","25","--no-pager")),
     }),
     "rivers": ("РАСЧЁТ РЕК", {
         "1": ("Волга из сохранённых рангов",job(VOLGA,"/bin/bash",str(ROOT/"deploy/build-volga.sh"),"channels")),
@@ -105,6 +109,12 @@ PAGES = {
 
 def execute(config, work, command):
     cmd = command[0]
+    if cmd == "geofabrik":
+        root = Path("/mnt/nod/geofabrik")
+        if not (root/"enabled").is_file():
+            print("Общий кэш отключён")
+            return
+        return subprocess.run(["/usr/bin/python3", root/"git/sources.py", "status"]).returncode
     if cmd == "sources":
         print(*monitor.sources(work),sep="\n")
         return
