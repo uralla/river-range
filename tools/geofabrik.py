@@ -179,7 +179,59 @@ def waterways(tmp, sources):
     return out
 
 
-def trial(root, masks, report, keys, *, build=False):
+def lake_plan(masks, ids):
+    rules = [r for r in night.read(lake_transfer.REFERENCE) if r["mode"] == "batch"]
+    points = {}
+    for rule in rules:
+        if "anchor" in rule:
+            point = ogr.Geometry(ogr.wkbPoint)
+            point.AddPoint_2D(*rule["anchor"])
+            points[rule["wikidata"]] = point
+    matches = {q: [] for q in points}
+    for key in ids:
+        geom = night.read(masks / f"{key}.geojson")["features"][0]["geometry"]
+        shape = ogr.CreateGeometryFromJson(json.dumps(geom))
+        west, east, south, north = shape.GetEnvelope()
+        for q, point in points.items():
+            if west <= point.GetX() <= east and south <= point.GetY() <= north and shape.Contains(point):
+                matches[q].append(key)
+    resolved = {}
+    for rule in rules:
+        q = rule["wikidata"]
+        hits = matches.get(q, [rule.get("basin")])
+        if len(hits) != 1 or hits[0] not in ids:
+            raise ValueError(f"{q}: проверьте маски бассейнов {hits}")
+        rule["basin"] = resolved[q] = hits[0]
+        if "requires" in rule and resolved.get(rule["requires"]) != hits[0]:
+            raise ValueError("Цепочка озёр разорвана границей бассейна")
+    if not rules:
+        raise ValueError("Нет озёр для проверки")
+    return rules
+
+
+def lake_summary(base, rules, stamp):
+    checks = []
+    for rule in rules:
+        folder = base / "basins" / str(rule["basin"])
+        result = dict(basin=rule["basin"], lake=rule["name"], outlet=rule["outlet"],
+                      wikidata=rule["wikidata"], status="review", reason="Нет результата")
+        if (folder / "failed.json").exists():
+            result["reason"] = night.read(folder / "failed.json").get("error", "Не завершено")
+        elif (folder / "done.json").exists():
+            entry = night.read(folder / "done.json")
+            for item in entry.get("lakes", []):
+                if item["wikidata"] == rule["wikidata"]:
+                    result = dict(item, basin=rule["basin"], version=entry["version"], sha256=entry["sha256"])
+        checks.append(result)
+        night.say(f"Контроль озера {result}")
+    ok = all(r["status"] == "applied" for r in checks)
+    summary = dict(osm=night.snapshot(stamp), path=str(base), lakes=checks, status="passed" if ok else "review")
+    night.save(base / "lake-results.json", summary)
+    night.save(base.parent / "lake-results.json", summary)
+    return ok
+
+
+def trial(root, masks, report, keys, *, build=False, batch=None):
     # Independent work tree and no publication. Reuse the national job's lock policy.
     cfg = night.ROOT.parent / "backend-config.json"
     if not cfg.is_file():
@@ -196,7 +248,7 @@ def trial(root, masks, report, keys, *, build=False):
         sources = acquire(report, keys, masks, tmp)
         stamp = next(iter(sources.values()))["timestamp"]
         plan = night.read(masks / "plan.json")
-        rules = [r for r in night.read(lake_transfer.REFERENCE)
+        rules = batch or [r for r in night.read(lake_transfer.REFERENCE)
                  if r["mode"] == "pilot" and r["basin"] in keys]
         static = night.basin_catalog.static_inputs(night.read(masks.parent / "inputs.json")) if not (
             masks.parent / "source.json").exists() else night.read(masks.parent / "source.json")["static"]
@@ -213,12 +265,22 @@ def trial(root, masks, report, keys, *, build=False):
         night.save(base / "inputs.json", receipt)
         (base / "masks").mkdir(exist_ok=True)
         night.save(base / "masks/plan.json", dict(plan, ids=keys))
-        for rule in rules:
-            target = base / f"lake-{rule['basin']}.json"
-            if not target.exists():
+        for key in sorted({r["basin"] for r in rules}):
+            target = base / f"lake-{key}.json"
+            if target.exists():
+                continue
+            lakes = []
+            country = tmp / f"{list(sources).index('russia')}.osm.pbf"
+            for rule in (r for r in rules if r["basin"] == key):
                 night.say(f"Проверяю полигон {rule['name']}")
-                country = tmp / f"{list(sources).index('russia')}.osm.pbf"
-                night.save(target, lake_transfer.extract(rule, country, tmp, night.run))
+                with tempfile.TemporaryDirectory(dir=tmp) as scratch:
+                    try:
+                        lakes.append(lake_transfer.extract(rule, country, Path(scratch), night.run))
+                    except ValueError as exc:
+                        if not batch:
+                            raise
+                        lakes.append(dict(rule=rule, error=str(exc)))
+            night.save(target, lakes if batch else lakes[0])
         for k in keys:
             dest = base / "masks" / f"{k}.geojson"
             shutil.copyfile(masks / dest.name, dest)
@@ -228,6 +290,16 @@ def trial(root, masks, report, keys, *, build=False):
         if not gpkg.exists():
             night.extract(waterways(tmp, sources), gpkg)
     night.say(f"Каталог Geofabrik: {base}")
+    if batch:
+        try:
+            night.process(base, keys, manager, python)
+        finally:
+            ok = lake_summary(base, batch, stamp)
+        if not ok:
+            night.stage(base, "failed")
+            raise ValueError(f"Есть озёра для проверки. См. {base}/lake-results.json")
+        night.say(f"Результаты: {base}/lake-results.json")
+        return
     entries = night.process(base, keys, manager, python)
     for rule in rules:
         result = next((e.get("lake") for e in entries if e["id"] == str(rule["basin"])), None)
@@ -254,6 +326,7 @@ def main():
     parser.add_argument("--rank-only", action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--basin", type=int)
+    group.add_argument("--lakes", action="store_true")
     group.add_argument("--all", action="store_true")
     args = parser.parse_args()
     gdal.UseExceptions()
@@ -280,6 +353,10 @@ def main():
             with urlopen(INDEX, timeout=90) as response:
                 index = json.load(response)
         keys = ids if args.basin is None else [args.basin]
+        batch = lake_plan(masks, ids) if args.lakes else None
+        if batch:
+            keys = list(dict.fromkeys(r["basin"] for r in batch))
+            night.say(f"Пакет озёр, бассейны {keys}")
         if args.basin is not None and args.basin not in ids:
             parser.error("Бассейна нет в плане")
         report, gaps = analyze(masks, keys, index, planet.stat().st_size if planet.exists() else None,
@@ -287,11 +364,13 @@ def main():
         if not static or ((base / "inputs.json").exists() and night.basin_catalog.current(
                 night.WORK, night.read(base / "inputs.json")) == static):
             check_gaps(report, gaps, base)
-        name = f"coverage-{args.basin}" if args.basin else "coverage"
+        name = "coverage-lakes" if batch else f"coverage-{args.basin}" if args.basin else "coverage"
         night.save(root / (name + ".json"), report)
         night.save(root / (name + "-gaps.geojson"), gaps)
         night.say(f"{root} {report['summary']} {sorted(report['files'])}")
-        if args.basin is not None or args.all:
+        if batch:
+            trial(root, masks, report, keys, batch=batch)
+        elif args.basin is not None or args.all:
             trial(root, masks, report, keys, build=args.all and not args.rank_only)
 
 

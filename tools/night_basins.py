@@ -185,10 +185,20 @@ def calculate(key, source, mask, parent, python):
         lake = source.parent / f"lake-{key}.json"
         if lake.exists():
             import lake_transfer
-            result = lake_transfer.apply(gpkg, read(lake), read(output / "comparison.json"))
-            save(output / "lake-transfer.json", result)
-            entry["lake"] = {k:v for k,v in result.items() if k not in ("inlet_nodes", "starts")}
-            say(f"Озеро {entry['lake']}")
+            lakes = read(lake)
+            report = read(output / "comparison.json")
+            if isinstance(lakes, list):
+                results = lake_transfer.batch(gpkg, lakes, report)
+                save(output / "lake-transfer.json", results)
+            else:
+                results = [lake_transfer.apply(gpkg, lakes, report)]
+                save(output / "lake-transfer.json", results[0])
+            entry["lakes"] = [{k:v for k,v in item.items() if k not in ("inlet_nodes", "starts")}
+                              for item in results]
+            if len(results) == 1:
+                entry["lake"] = entry["lakes"][0]
+            for item in entry["lakes"]:
+                say(f"Озеро {item}")
         with closing(sqlite3.connect(gpkg)) as db:
             db.execute(f"ALTER TABLE osm_segments ADD COLUMN basin_id TEXT NOT NULL DEFAULT '{int(key)}'")
             db.commit()

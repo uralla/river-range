@@ -1,5 +1,4 @@
-"""One checked lake within a completed Geofabrik catchment. No geometry edits."""
-from collections import defaultdict
+"""Checked lake transfers within a completed Geofabrik catchment. No geometry edits."""
 from contextlib import closing
 import json
 import math
@@ -71,7 +70,7 @@ def identify(db, rows, incoming, lake):
     return outlets, mouths, control, starts_seen
 
 
-def transfer(rows, incoming, gates, outlet, mouths):
+def transfer(rows, incoming, gates, outlet, mouths, previous=None):
     """Collapse verified sink nodes only for accumulation, preserving braid topology."""
     root = rows[outlet][0]
     starts = {r[0] for r in rows.values()}
@@ -79,7 +78,11 @@ def transfer(rows, incoming, gates, outlet, mouths):
             sum(r[0] == root for r in rows.values()) != 1):
         raise ValueError("Неоднозначная связь с озером")
     graph = countergraph(rows, gates)
-    links = [(f, u, root if v in mouths else v, length) for f,u,v,length in graph]
+    redirects = dict(previous or {})
+    if mouths.intersection(redirects):
+        raise ValueError("Повторное устье в двух озёрах")
+    redirects.update(dict.fromkeys(mouths, root))
+    links = [(f, u, redirects.get(v, v), length) for f,u,v,length in graph]
     metric, _, _, _, _, flags, _ = channels.calculate(links)
     raw, floor = {}, {}
     for f, r in rows.items():
@@ -95,7 +98,10 @@ def transfer(rows, incoming, gates, outlet, mouths):
     return metric, raw, final, flags
 
 
-def apply(path, lake, report):
+def apply(path, lake, report, *, redirects=None, verified=None):
+    if lake.get("error"):
+        rule = lake["rule"]
+        return dict(lake=rule["name"], outlet=rule["outlet"], status="review", reason=lake["error"])
     rows, incoming = channels.graph(path)
     rule = lake["rule"]
     with closing(sqlite3.connect(path)) as db:
@@ -103,10 +109,29 @@ def apply(path, lake, report):
         result = dict(lake=rule["name"], outlet=rule["outlet"], candidates=len(outlets),
                       mouths=len(mouths), control=control, status="review", starts=starts_seen)
         if len(outlets) != 1 or not control:
+            result["reason"] = "Неоднозначный исток" if len(outlets) != 1 else "Не подтверждён приток"
             return result
         f = outlets[0]
         gates = [(g["parent"], g["side"], g["reason"]) for g in report["gates"]]
-        metric, raw, final, flags = transfer(rows, incoming, gates, f, mouths)
+        dependency = rule.get("requires")
+        if dependency:
+            # Follow actual downstream edges from the verified outlet, respecting fork gates.
+            upstream = (verified or {}).get(dependency)
+            if upstream is None or rows[upstream][8] != rule["control"]:
+                return dict(result, reason="Не подтверждено предыдущее озеро")
+            forward = {}
+            for _, u, v, _ in countergraph(rows, gates):
+                forward.setdefault(u, []).append(v)
+            todo, seen = [rows[upstream][1]], set()
+            while todo:
+                node = todo.pop()
+                if node not in seen:
+                    seen.add(node)
+                    todo.extend(forward.get(node, ()))
+            if not mouths.intersection(seen):
+                return dict(result, reason="Нет непрерывной связи между озёрами")
+            result["upstream_fid"] = upstream
+        metric, raw, final, flags = transfer(rows, incoming, gates, f, mouths, redirects)
         if metric[f] <= rows[f][6]*1000 + .001:
             raise ValueError("Нет подтверждённого вклада озера")
         edits = [(metric[i]/1000, raw[i], final[i], final[i]-raw[i], flags[i], i)
@@ -115,7 +140,23 @@ def apply(path, lake, report):
             db.executemany("""UPDATE osm_segments SET upstream_unique_km=?,raw_index=?,river_index=?,
                            index_raised=?,rank_status=? WHERE fid=?""", edits)
             db.execute("UPDATE osm_segments SET headwater_hint=NULL WHERE fid=?", (f,))
-        result.update(status="applied", osm_id=rows[f][3], fid=f, before=rows[f][5],
+        if redirects is not None:
+            redirects.update(dict.fromkeys(mouths, rows[f][0]))
+        if verified is not None:
+            verified[rule["wikidata"]] = f
+        result.update(status="applied", rank_changes=sum(final[i]!=r[5] for i,r in rows.items()), osm_id=rows[f][3], fid=f, before=rows[f][5],
                       after=final[f], before_km=rows[f][6], after_km=metric[f]/1000,
                       changed=len(edits), inlet_nodes=sorted(mouths))
         return result
+
+
+def batch(path, lakes, report):
+    redirects, verified, results = {}, {}, []
+    for lake in lakes:
+        rule = lake["rule"]
+        try:
+            result = apply(path, lake, report, redirects=redirects, verified=verified)
+        except ValueError as exc:
+            result = dict(lake=rule["name"], outlet=rule["outlet"], status="review", reason=str(exc))
+        results.append(dict(result, wikidata=rule["wikidata"]))
+    return results
