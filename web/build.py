@@ -390,7 +390,7 @@ def build(args):
             meta["audit_points"] = len(audit["features"])
             (tiles / "audit.geojson").write_text(json.dumps(audit, ensure_ascii=False, allow_nan=False), encoding="utf-8")
         (tiles / "manifest.json").write_text(json.dumps(meta) + "\n")
-        for name in ("index.html", "map.css", "map.js"):
+        for name in ("tasks.js", "map.css", "map.js", "index.html"):
             shutil.copyfile(HERE / name, temp / name)
         shutil.copyfile(HERE.parent / "data-reference/south-ural-rivers.json", temp / "control.json")
         # No source paths, database, build logs or temporary files enter the HTTP root.
@@ -409,7 +409,7 @@ def build(args):
         else:
             for name in ASSETS:
                 (temp / "vendor" / name).replace(assets / name)
-        for name in ("index.html", "map.css", "map.js", "control.json"):
+        for name in ("tasks.js", "map.css", "map.js", "index.html", "control.json"):
             (temp / name).replace(args.root / name)
         if detail_db:
             intermediate.rename(detail_db)

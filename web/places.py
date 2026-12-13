@@ -121,9 +121,9 @@ def publish(root, places):
                 "source": "GeoNames", "license": "https://creativecommons.org/licenses/by/4.0/",
                 "places": places}, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
                 encoding="utf-8")
-            for name in ("map.js", "map.css", "index.html"):
+            for name in ("tasks.js", "map.js", "map.css", "index.html"):
                 shutil.copyfile(HERE / name, tmp / name)
-            for name in ("places.json", "map.js", "map.css", "index.html"):
+            for name in ("places.json", "tasks.js", "map.js", "map.css", "index.html"):
                 (tmp / name).replace(root / name)
 
 

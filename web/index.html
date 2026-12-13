@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ранжирование рек · River Range</title>
   <link rel="stylesheet" href="assets/maplibre-gl.css">
-  <link rel="stylesheet" href="map.css?v=7">
+  <link rel="stylesheet" href="map.css?v=tasks1">
   <script defer src="assets/maplibre-gl.js"></script>
+  <script defer src="tasks.js?v=1"></script>
   <script defer src="map.js?v=muted-subbasins-1"></script>
 </head>
 <body>
@@ -27,9 +28,24 @@
       <label id="audit-control" hidden><input id="audit" type="checkbox" checked> Точки проверки</label>
       <label id="scale-control" hidden>Стык <select id="scale-checks"><option value="">Выбрать…</option></select></label>
       <label id="places-control" hidden><input id="places-toggle" type="checkbox" checked> Населённые пункты</label>
+      <button type="button" id="tasks-open" aria-haspopup="dialog" aria-controls="tasks">
+        <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 10h4l3-7 4 14 3-7h4"/></svg>
+        Задачи <span id="tasks-count">…</span>
+      </button>
       <button id="reset" type="button">Вся область</button>
     </div>
   </header>
+  <dialog id="tasks" aria-labelledby="tasks-title">
+    <div class="task-head"><div><h2 id="tasks-title">Задачи</h2>
+      <div id="tasks-time" role="status">Получаю данные…</div></div>
+      <button id="tasks-close" autofocus aria-label="Закрыть" type="button">×</button>
+    </div>
+    <nav id="task-nav" aria-label="Разделы монитора"></nav>
+    <div class="task-scroll" tabindex="0">
+      <div id="tasks-alert" hidden></div>
+      <div id="task-body"></div>
+    </div>
+  </dialog>
   <main>
     <div id="map" aria-label="Карта речной сети"></div>
     <aside><p id="status" role="status">Загружаю карту…</p>

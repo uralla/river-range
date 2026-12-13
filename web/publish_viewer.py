@@ -8,7 +8,7 @@ import shutil
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-FILES = ("map.js", "map.css", "index.html")
+FILES = ("tasks.js", "map.js", "map.css", "index.html")
 
 
 def stage_viewer(directory):

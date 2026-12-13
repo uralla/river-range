@@ -313,7 +313,7 @@ def stage(base, phase):
     save(base / "progress.json", state)
 
 
-def combine(files, dest):
+def combine(files, dest, tick=None):
     """Concatenate for display only. Local graph node numbers must not collide."""
     shutil.copyfile(files[0], dest)
     with closing(sqlite3.connect(dest)) as db:
@@ -321,7 +321,7 @@ def combine(files, dest):
         columns = ",".join(fields)
         size = "SELECT coalesce(max(max(node_from,node_to)),0) FROM "
         offset = max(0, db.execute(size + "osm_segments").fetchone()[0])
-        for path in files[1:]:
+        for i,path in enumerate(files[1:],2):
             db.execute("ATTACH DATABASE ? AS part", (str(path),))
             values = ",".join(f"CASE WHEN {f}>0 THEN {f}+{offset} ELSE {f} END"
                               if f in ("node_from","node_to") else f for f in fields)
@@ -329,6 +329,8 @@ def combine(files, dest):
             offset += max(0, db.execute(size + "part.osm_segments").fetchone()[0])
             db.commit()
             db.execute("DETACH DATABASE part")
+            if tick:
+                tick(i)
         db.execute("""UPDATE gpkg_contents SET min_x=NULL,max_x=NULL,min_y=NULL,max_y=NULL
                       WHERE table_name='osm_segments'""")
         db.commit()
@@ -343,6 +345,11 @@ def build_map(base, entries, stamp, work=WORK):
         downloads = http / "downloads" / release
         downloads.mkdir(parents=True)
         files, catalog = [], []
+        def tick(stage_name, count):
+            state = read(base / "progress.json")
+            state.update(map_stage=stage_name, map_done=count, map_total=len(entries), updated=time.time())
+            save(base / "progress.json",state)
+        tick("copying",0)
         for e in entries:
             source = base / "basins" / e["id"] / e["version"] / "candidate.gpkg"
             target = downloads / (e["id"] + ".gpkg")
@@ -350,9 +357,13 @@ def build_map(base, entries, stamp, work=WORK):
             if sha(target) != e["sha256"]:
                 raise ValueError(f"Изменён файл {source}")
             files.append(target)
+            if len(files)%20 == 0:
+                tick("copying",len(files))
             catalog.append({key:e[key] for key in ("id","name","bounds","rows")})
         merged = stage / "combined.gpkg"
-        combine(files, merged)
+        tick("combining",0)
+        combine(files, merged, lambda n: tick("combining",n))
+        tick("tiles",0)
         with closing(sqlite3.connect(merged)) as db:
             if dict(db.execute("SELECT basin_id,count(*) FROM osm_segments GROUP BY basin_id")) != {
                     e["id"]:e["rows"] for e in entries}:

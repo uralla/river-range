@@ -96,6 +96,11 @@ http {{
                 self.assertEqual(get(file), (200, "BYPASS"))
                 self.assertEqual(get(file), (200, "BYPASS"))
                 self.assertEqual(len(requests), 8)
+                self.assertEqual(get("tasks.json", False)[0],401)
+                self.assertEqual(get("tasks.json"),(200,"BYPASS"))
+                self.assertEqual(get("tasks.json?fresh=1"),(200,"BYPASS"))
+                self.assertEqual(get("tasks.js")[0],200)
+                self.assertEqual(get("river-tiles/ru-1/subbasins.json")[0],200)
                 for path in ("downloads/ru-20261212-234500/index.gpkg", "downloads/a.gpkg", "data.gpkg", "monitor.json", "index/", ".env"):
                     self.assertEqual(get(path)[0], 404)
                 for _ in range(2):

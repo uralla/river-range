@@ -277,6 +277,18 @@ class Handler(SimpleHTTPRequestHandler):
             self.server.end_request(token, self.tile_code, self.tile_result, self.warm)
 
     def respond_inner(self, head):
+        if urlsplit(self.path).path == "/tasks.json":
+            report = getattr(self.server, "task_report", None)
+            if report is None:
+                return self.send_error(503, "Task status unavailable")
+            self.send_response(200)
+            self.send_header("Content-Type","application/json; charset=utf-8")
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Content-Length",str(len(report)))
+            self.end_headers()
+            if not head:
+                self.wfile.write(report)
+            return
         match = TILE.fullmatch(urlsplit(self.path).path)
         if not match:
             return super().do_HEAD() if head else super().do_GET()
@@ -389,6 +401,11 @@ class PreviewServer(ThreadingHTTPServer):
 
         reporter = Thread(target=report, daemon=True)
         reporter.start()
+        if self.server_address == ("127.0.0.1", 18776):
+            import sys
+            sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+            from backend.task_status import collect
+            Thread(target=collect,args=(self,stop),daemon=True).start()
         try:
             super().serve_forever(poll_interval)
         finally:

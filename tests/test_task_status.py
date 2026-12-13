@@ -1,0 +1,63 @@
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+from backend import task_status as tasks
+
+
+class Status(unittest.TestCase):
+    def test_public_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = root/"index"
+            store.mkdir()
+            (store/"monitor.json").write_text(json.dumps(dict(timestamp=time.time(),active=2,
+                edge=dict(received=time.time(),hits=12,secret="PRIVATE"),requests=["PRIVATE"])))
+            path = root/"national/261207"
+            path.mkdir(parents=True)
+            (path/"progress.json").write_text(json.dumps(dict(pid=8, phase="map",completed=1787,
+                total=1787,error="PRIVATE",map_stage="combining",map_done=39,map_total=1607)))
+            server = root/"backend/server"
+            server.mkdir(parents=True)
+            with closing(sqlite3.connect(server/"tasks.sqlite3")) as db:
+                db.executescript("""CREATE TABLE queue(id,job,state,due,detail);
+                    INSERT INTO queue VALUES(4,'relief','waiting',1,'Garmin PRIVATE');""")
+            garmin=root/"garmin.db"
+            with closing(sqlite3.connect(garmin)) as db:
+                db.executescript("""CREATE TABLE builds(build_id,product,status,created_at,finished_at);
+                    CREATE TABLE stage_attempts(build_id,stage_name,attempt_id,command_json);
+                    INSERT INTO builds VALUES(1,'ural','running','2026-12-01T10:00:00+05:00',NULL);
+                    INSERT INTO stage_attempts VALUES(1,'splitter',1,'PRIVATE');""")
+            fields = dict(ActiveState="active",MainPID="8")
+            units = {tasks.unit("basins"):fields,tasks.unit("map"):fields,tasks.unit("tunnel"):fields}
+            with patch.object(tasks.monitor,"unit_snapshot",side_effect=[(units,""),({tasks.GARMIN:fields},"")]), \
+                 patch.object(tasks.monitor,"unit_journal",return_value=(["PRIVATE","[1/2] Водосбор 123 PRIVATE"],"")):
+                data = tasks.sample(root,store,root,garmin)
+            self.assertEqual(data["active_count"],2)
+            self.assertEqual(data["active"][0]["done"],39)
+            self.assertEqual(data["active"][1]["phase"],"splitter")
+            self.assertEqual(data["queue"][0]["state"],"waiting")
+            self.assertEqual(data["tiles"]["edge"]["hits"],12)
+            self.assertNotIn("PRIVATE",json.dumps(data))
+            self.assertEqual(tasks.progress(root,"basins",{"MainPID":"99"}),{})
+
+    def test_manager_history(self):
+        lines = "\n".join(json.dumps(dict(MESSAGE=msg,__REALTIME_TIMESTAMP=t*1000000))
+            for t,msg in [(10,"Started river-range-basins.service - PRIVATE"),
+                          (35,"river-range-basins.service: Failed with result 'exit-code'.")])
+        with patch.object(tasks.monitor,"command",return_value=(lines,"")):
+            item, = tasks.recent_units()
+        self.assertEqual(item["seconds"],25)
+        self.assertEqual(item["state"],"failed")
+
+    def test_missing_data(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(tasks.monitor,"unit_snapshot",return_value=({},"")):
+            root=Path(tmp)
+            data=tasks.sample(root,root,root,root/"missing")
+            self.assertIn("Garmin",data["unavailable"])
+            self.assertIn("Тайлы",data["unavailable"])
+            self.assertFalse((root/"missing").exists())

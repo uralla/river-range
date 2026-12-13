@@ -27,3 +27,32 @@ footer a,.ranked-download[href] {color:#11685d}
 .ranked-download {font-size:.875rem}
 .ranked-download[aria-disabled="true"] {color:#57696b; cursor:default}
 #source, #catchment {max-width: min(18rem, 75vw)}
+
+#tasks-open {display:inline-flex;align-items:center;gap:.45rem;background:#11685d;color:white;border:1px solid #11685d;padding:.28rem .65rem;cursor:pointer}
+#tasks-open:hover {background:#0b514c}
+#tasks-count {border-radius:1em;background:#ffffff30;min-width:1.55em;padding:.1em .4em;font-size:.81rem;font-weight:650}
+#tasks {width:min(44rem,96vw);max-width:96vw;max-height:90dvh;padding:0;border:0;border-radius:1rem;background:#f4f7f6;color:#172f34;box-shadow:0 12px 55px #0f332e42;font-size:.92rem;font-variant-numeric:tabular-nums}
+#tasks[open] {display:flex;flex-direction:column}
+#tasks::backdrop {background:#0b292e6e}
+#tasks h2 {margin:0;font-size:1.35rem}
+.task-head,#task-nav {display:flex;background:white;align-items:center;padding:1rem 1.15rem;gap:.35rem;justify-content:space-between}
+#tasks-time,.task-detail {font-size:.82rem;color:#486269;overflow-wrap:anywhere}
+#tasks button {cursor:pointer;border:none}
+#tasks-close {font-size:1.6rem;line-height:1;width:2.4rem;height:2.4rem;background:#edf3f2;border-radius:50%}
+#task-nav {justify-content:start;padding:0 1rem;overflow:auto;flex-wrap:wrap;border-bottom:1px solid #d6e1df}
+#task-nav button {font-size:.875rem;white-space:nowrap;padding:.55rem .48rem;border-radius:0;border-bottom:3px solid transparent}
+#task-nav button[aria-pressed=true] {border-bottom-color:#11685d;color:#11685d;font-weight:650}
+.task-scroll {overflow:auto;padding:1rem;min-height:min(20rem,45vh);overscroll-behavior:contain}
+.task-card {background:white;border:1px solid #dfe9e6;border-radius:.7rem;padding:.85rem 1rem;display:grid;gap:.38rem;margin-bottom:.6rem;overflow-wrap:anywhere}
+.task-card:last-child {margin:0}
+.task-name {display:flex;justify-content:space-between;align-items:baseline;gap:.5em;flex-wrap:wrap}
+.task-mark {color:#11685d;font-weight:600;font-size:.85rem}
+#tasks-alert,.task-mark.bad,#tasks-time.bad {color:#993d19}
+#tasks-alert {background:#ffefd9;border-radius:.45rem;padding:.65rem;margin-bottom:.75rem}
+.task-card progress {width:100%;height:.65rem;accent-color:#147d70}
+.task-log {border-top:1px solid #e4edec;padding-top:.45rem;line-height:1.65;font-size:.82rem;white-space:pre-line}
+@media (max-width:520px) {
+  #task-nav {padding:0 .45rem;gap:0}
+  #task-nav button {padding:.4rem;font-size:.82rem}
+  .task-scroll {padding:.6rem}
+}
