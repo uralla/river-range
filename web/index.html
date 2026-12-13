@@ -2,13 +2,13 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Ранжирование рек · River Range</title>
   <link rel="stylesheet" href="assets/maplibre-gl.css">
-  <link rel="stylesheet" href="map.css?v=tasks2">
+  <link rel="stylesheet" href="map.css?v=mobile1">
   <script defer src="assets/maplibre-gl.js"></script>
   <script defer src="tasks.js?v=2"></script>
-  <script defer src="map.js?v=muted-subbasins-1"></script>
+  <script defer src="map.js?v=mobile1"></script>
 </head>
 <body>
   <header>
@@ -35,6 +35,60 @@
       <button id="reset" type="button">Вся область</button>
     </div>
   </header>
+  <nav class="phone" id="phone-bar" aria-label="Управление картой">
+    <div class="phone-search">
+      <button id="open-menu" aria-label="Меню" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <button id="open-search" aria-label="Поиск бассейна" aria-haspopup="dialog" disabled>
+        <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+        <span id="phone-selection">Бассейны</span>
+      </button>
+    </div>
+    <div id="phone-tasks"></div>
+  </nav>
+  <div class="phone" id="phone-buttons">
+    <button id="open-layers" aria-label="Слои" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+    </button>
+    <button id="phone-fit" aria-label="Вся область">
+      <svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+  </div>
+  <div class="phone" id="phone-credit">
+    <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>
+    <button id="open-info" aria-label="Легенда и источники" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v.5"/></svg>
+    </button>
+  </div>
+  <div class="phone" id="phone-alert" role="status" hidden></div>
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <div class="sheet-head">
+      <button id="sheet-handle" aria-label="Развернуть карточку" aria-expanded="false"></button>
+      <h2 id="sheet-title"></h2>
+      <button id="sheet-close" aria-label="Закрыть">×</button>
+    </div>
+    <div id="sheet-scroll">
+      <section id="phone-menu" hidden>
+        <div id="phone-about"></div>
+        <button id="menu-search">Выбрать бассейн</button>
+        <button id="menu-layers">Настроить слои</button>
+        <button id="menu-info">Легенда и источники</button>
+        <div id="phone-options"></div>
+        <a href="https://github.com/uralla/river-range">Документация проекта ↗</a>
+      </section>
+      <section id="phone-layers" hidden>
+        <label id="phone-relief" hidden><input type="checkbox" id="relief-toggle" checked> Рельеф с масштаба 8</label>
+      </section>
+      <section id="phone-info" hidden></section>
+      <section id="phone-find" hidden>
+        <input type="search" id="basin-search" autocomplete="off" placeholder="Название или ID бассейна" aria-label="Название или ID бассейна">
+        <div id="phone-download"></div>
+        <div id="basin-results"></div>
+      </section>
+      <section id="phone-details" hidden></section>
+    </div>
+  </dialog>
   <dialog id="tasks" aria-labelledby="tasks-title">
     <div class="task-head"><div><h2 id="tasks-title">Задачи</h2>
       <div id="tasks-time" role="status">Получаю данные…</div></div>

@@ -143,6 +143,7 @@ function pointDetails(title, lines) {
 }
 function show(where, title, lines) {
   popup?.remove();
+  if (phone?.enabled()) return phone.details(title,lines);
   popup = new maplibregl.Popup({maxWidth: "19rem"}).setLngLat(where)
     .setDOMContent(pointDetails(title, lines)).addTo(map);
 }
@@ -304,7 +305,8 @@ async function addRelief(before) {
   const credit = $("relief-credit");
   let image;
   let ready = false;
-  const syncCredit = () => { credit.hidden = !ready || map.getZoom() <= start; };
+  const toggle = $("relief-toggle");
+  const syncCredit = () => { credit.hidden = !ready || toggle?.checked === false || map.getZoom() <= start; };
   async function addSource() {
     try {
       if (national) {
@@ -333,6 +335,13 @@ async function addRelief(before) {
       link.textContent = typeof relief.credit === "string" ? relief.credit.slice(0, 100) : "Источник DEM";
       link.href = absolute(national ? `relief-tiles/${relief.release}/credit.txt` : "relief-credit.txt");
       ready = true;
+      if (toggle) {
+        $("phone-relief").hidden = false;
+        toggle.onchange = () => {
+          for (const id of [reliefLayer,reliefAccent]) map.setLayoutProperty(id,"visibility",toggle.checked ? "visible" : "none");
+          syncCredit();
+        };
+      }
       map.on("zoom", syncCredit);
       syncCredit();
     } catch (error) {
@@ -421,7 +430,9 @@ async function start() {
     $("hydro-credit").hidden = false;
     $("catchment-control").hidden = false;
     const select = $("catchment");
-    for (const basin of [...current.basins].sort((a,b) => a.name.localeCompare(b.name, "ru"))) {
+    const sorted = [...current.basins].sort((a,b) => a.name.localeCompare(b.name, "ru"));
+    phone?.basins(sorted,chosen);
+    for (const basin of sorted) {
       select.add(new Option(basin.name + " · " + basin.id, basin.id, false, basin === chosen));
     }
     if (chosen && /^[0-9]+$/.test(chosen.id)) {
@@ -668,9 +679,14 @@ async function start() {
     });
     map.on("click", e => {
       const {x,y} = e.point;
-      const feature = map.queryRenderedFeatures([[x-5,y-5],[x+5,y+5]], {layers:hitLayers()})[0];
+      let feature;
+      for (const r of phone?.enabled() ? [2,6,12,18] : [5]) {
+        feature = map.queryRenderedFeatures([[x-r,y-r],[x+r,y+r]], {layers:hitLayers()})[0];
+        if (feature) break;
+      }
       const basin = basinAt(e.point);
       if (!feature) {
+        phone?.close();
         if (basin) show(e.lngLat, basin.title, [
           ...(basin.parent ? [basin.parent] : []),
           ...(basin.id ? [`HydroBASINS ID: ${basin.id}`] : []),
@@ -756,4 +772,173 @@ async function start() {
     };
   } catch (error) { console.warn(error); $("checks").disabled = true; }
 }
-start().catch(error => message(`Карта не открылась: ${error.message}`));
+// Move the existing controls, preserving selections and listeners on rotation.
+const compactView = matchMedia("(max-width:760px), (max-width:1024px) and (max-height:520px) and (pointer:coarse)");
+function phoneUI() {
+  const sheet = $("sheet");
+  if (!sheet) return null;
+  const search = $("basin-search"), results = $("basin-results"), handle = $("sheet-handle");
+  const targets = [
+    ["phone-layers", [$("basins").parentElement, $("places-control"), $("all").parentElement, $("audit-control")]],
+    ["phone-options", ["source-control","release-control","reference-control","scale-control"].map($)],
+    ["phone-download", [$("ranked-download")]], ["phone-info", [document.querySelector("main aside")]],
+    ["phone-tasks", [$("tasks-open")]]
+  ];
+  const origins = new Map();
+  for (const [, nodes] of targets) for (const node of nodes) {
+    const marker = document.createComment("desktop control");
+    node.before(marker);
+    origins.set(node, marker);
+  }
+  const enabled = () => document.body.classList.contains("mobile");
+  const close = () => { if (sheet.open) sheet.close(); };
+  function layout() {
+    close();
+    popup?.remove();
+    document.body.classList.toggle("mobile", compactView.matches);
+    for (const [id,nodes] of targets) for (const node of nodes) {
+      if (enabled()) $(id).append(node); else origins.get(node).after(node);
+    }
+    requestAnimationFrame(() => map?.resize());
+  }
+  layout();
+  compactView.addEventListener("change", layout);
+  const scroll = $("sheet-scroll");
+  function keyboard() {
+    const v = window.visualViewport;
+    if (v) sheet.style.setProperty("--keyboard", Math.max(0,innerHeight-v.height-v.offsetTop)+"px");
+  }
+  window.visualViewport?.addEventListener("resize", keyboard);
+  window.visualViewport?.addEventListener("scroll", keyboard);
+  function open(section, title) {
+    close();
+    const card = section === "details";
+    sheet.classList.toggle("compact",card);
+    sheet.classList.toggle("search-open",section === "find");
+    $("sheet-title").textContent = title;
+    for (const el of scroll.children) el.hidden = el.id !== "phone-" + section;
+    handle.setAttribute("aria-label",card ? "Развернуть карточку" : "Закрыть панель");
+    handle.setAttribute("aria-expanded",String(!card));
+    keyboard();
+    if (card) sheet.show(); else sheet.showModal();
+    scroll.scrollTop = 0;
+  }
+  function expand(value) {
+    sheet.classList.toggle("compact",!value);
+    handle.setAttribute("aria-expanded",String(value));
+    handle.setAttribute("aria-label",value ? "Свернуть карточку" : "Развернуть карточку");
+    $("more-details").textContent = value ? "Свернуть" : "Подробнее";
+    scroll.scrollTop = 0;
+  }
+  function details(title, lines) {
+    const body = $("phone-details");
+    body.replaceChildren();
+    for (const line of lines) {
+      const row = document.createElement("p");
+      row.textContent = line;
+      body.append(row);
+    }
+    const more = document.createElement("button");
+    more.id = "more-details";
+    more.onclick = () => expand(sheet.classList.contains("compact"));
+    body.append(more);
+    open("details",title);
+    expand(false);
+  }
+  handle.onclick = () => $("phone-details").hidden ? close() : expand(sheet.classList.contains("compact"));
+  const head = sheet.querySelector(".sheet-head");
+  let drag;
+  head.onpointerdown = e => {
+    if (!e.isPrimary || e.target === $("sheet-close")) return;
+    drag = e.clientY;
+    e.target.setPointerCapture(e.pointerId);
+  };
+  head.onpointercancel = () => {drag = undefined;};
+  head.onpointerup = e => {
+    if (drag === undefined) return;
+    const dy = e.clientY - drag;
+    drag = undefined;
+    if (Math.abs(dy) < 38) return;
+    // Suppress the synthetic click following a touch drag.
+    head.addEventListener("click", ev => ev.stopPropagation(), {capture:true,once:true,signal:AbortSignal.timeout(350)});
+    if (dy > 0) close();
+    else if (!$("phone-details").hidden) expand(true);
+  };
+  $("sheet-close").onclick = close;
+  sheet.onclick = e => {
+    const r = sheet.getBoundingClientRect();
+    if (e.target === sheet && (e.clientY < r.top || e.clientX > r.right || e.clientX < r.left)) close();
+  };
+  $("open-menu").onclick = () => {
+    $("phone-about").textContent = $("osm-version").hidden ? "" : "OSM · " + $("osm-version").textContent;
+    $("menu-search").hidden = $("open-search").disabled;
+    open("menu","Ранжирование рек");
+  };
+  $("menu-info").onclick = $("open-info").onclick = () => open("info","Легенда и источники");
+  $("menu-layers").onclick = $("open-layers").onclick = () => open("layers","Слои карты");
+  $("phone-fit").onclick = () => { close(); $("reset").click(); };
+  $("tasks-open").addEventListener("click",close,true);
+  function basins(entries, chosen) {
+    $("phone-selection").textContent = chosen?.name || "Все бассейны";
+    $("open-search").disabled = false;
+    const normalize = value => value.toLocaleLowerCase("ru").replaceAll("ё","е").trim();
+    const items = entries.map(b => ({...b, key:normalize(b.name+" "+b.id)}));
+    function render() {
+      const term = normalize(search.value);
+      const matches = term ? items.filter(b => b.key.includes(term)) : items;
+      results.replaceChildren();
+      function option(name,id) {
+        const button = document.createElement("button");
+        button.textContent = name;
+        button.dataset.id = id;
+        const code = document.createElement("small");
+        code.textContent = id;
+        button.append(code);
+        if (id === (chosen?.id || "")) button.setAttribute("aria-current","true");
+        results.append(button);
+      }
+      option("Все бассейны","");
+      let next = 0;
+      function batch() {
+        for (const b of matches.slice(next,next+50)) option(b.name,b.id);
+        next += 50;
+        if (next < matches.length) {
+          const more = document.createElement("button");
+          more.textContent = "Показать ещё · осталось " + (matches.length-next);
+          more.onclick = () => { more.remove(); batch(); };
+          results.append(more);
+        }
+      }
+      batch();
+      if (!matches.length) results.append("Нет совпадений");
+      scroll.scrollTop = 0;
+    }
+    results.onclick = e => {
+      const button = e.target.closest("button[data-id]");
+      if (!button) return;
+      close();
+      const select = $("catchment");
+      if (select.value === button.dataset.id) return;
+      select.value = button.dataset.id;
+      select.dispatchEvent(new Event("change"));
+    };
+    search.oninput = render;
+    $("menu-search").onclick = $("open-search").onclick = () => {
+      search.value = "";
+      render();
+      open("find","Бассейны");
+      search.focus({preventScroll:true});
+    };
+    if (chosen) $("ranked-download").setAttribute("aria-label","Скачать GPKG · " + chosen.name);
+  }
+  return {enabled, details, basins, close};
+}
+const phone = phoneUI();
+
+start().catch(error => {
+  message(`Карта не открылась: ${error.message}`);
+  if ($("phone-alert")) {
+    $("phone-alert").textContent = status.textContent;
+    $("phone-alert").hidden = false;
+  }
+});

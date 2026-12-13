@@ -60,3 +60,81 @@ footer a,.ranked-download[href] {color:#11685d}
   #task-nav {flex-wrap:nowrap;overflow-x:auto}
   .task-head {padding:.4rem .8rem}
 }
+
+.phone, #sheet:not([open]) {display:none}
+@media (max-width:760px), (max-width:1024px) and (max-height:520px) and (pointer:coarse) {
+  body.mobile {
+    --edge:12px;
+    --left:max(var(--edge),env(safe-area-inset-left));
+    --right:max(var(--edge),env(safe-area-inset-right));
+    --top:calc(env(safe-area-inset-top) + 10px);
+    --bottom:calc(env(safe-area-inset-bottom) + 6px);
+    --lift:0 2px 9px #0e343329,0 0 0 1px #0e34330d;
+    overflow:hidden;overscroll-behavior:none;position:fixed;inset:0;
+  }
+  .mobile header,.mobile footer,.mobile main>aside {display:none}
+  .mobile main {min-height:0;flex:1}
+  .mobile .phone:not([hidden]) {display:flex;position:fixed;z-index:4;align-items:center}
+  .mobile button {touch-action:manipulation;cursor:pointer}
+  .phone svg {width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  .phone button:not(#tasks-open),#sheet button {border:0;min-height:44px;min-width:44px;display:flex;align-items:center;justify-content:center}
+  .phone button:active,#sheet button:active {background:#dcefeb}
+  #phone-bar {left:var(--left);top:var(--top);right:var(--right);gap:10px;max-width:470px}
+  .phone-search {display:flex;min-width:0;flex:1;padding:2px;border-radius:16px;background:white;box-shadow:var(--lift)}
+  .phone-search button {border-radius:14px}
+  #open-search {flex:1;min-width:0;gap:8px;justify-content:flex-start;padding:0 8px;color:#24534f}
+  #open-search span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px;font-weight:600}
+  #open-search svg {width:19px}
+  #phone-tasks #tasks-open {display:flex;position:relative;width:48px;height:48px;border-radius:16px;justify-content:center;box-shadow:var(--lift);font-size:0;padding:0}
+  #tasks-count {position:absolute;top:-4px;right:-4px;background:#fff;color:#15544b;box-shadow:var(--lift);font-size:12px;line-height:18px;border-radius:12px}
+  #phone-buttons {right:var(--right);top:calc(var(--top) + 62px);flex-direction:column;gap:8px}
+  #phone-buttons button,.mobile .maplibregl-ctrl-group,#open-info {border-radius:14px;box-shadow:var(--lift)}
+  .mobile .maplibregl-ctrl-top-right {top:calc(var(--top) + 174px);right:var(--right)}
+  .mobile .maplibregl-ctrl-top-right .maplibregl-ctrl {margin:0}
+  .mobile .maplibregl-ctrl-group button {width:44px;height:44px}
+  .mobile .maplibregl-ctrl-bottom-right {bottom:var(--bottom);right:var(--right)}
+  .mobile .maplibregl-ctrl-scale {margin:0 0 4px;max-width:33vw}
+  #phone-credit {left:var(--left);bottom:var(--bottom);gap:6px;flex-direction:row-reverse}
+  #phone-credit a {color:#153b39;background:#fffffff0;padding:3px 6px;border-radius:5px;font-size:11px;align-self:flex-end;margin-bottom:4px}
+  #phone-alert {top:calc(var(--top) + 60px);left:var(--left);max-width:65vw;padding:6px 10px;background:white;color:#7e371d;font-size:13px;border-radius:10px;pointer-events:none}
+  #sheet[open] {position:fixed;inset:auto 0 0;margin:0 auto;width:100%;max-width:560px;max-height:calc(92dvh - env(safe-area-inset-top));padding:0;border:none;border-radius:22px 22px 0 0;color:inherit;background:white;box-shadow:0 -4px 26px #0b34332e;display:flex;flex-direction:column;z-index:6}
+  #sheet::backdrop,#tasks::backdrop {background:#0b292e4a}
+  .sheet-head {flex:none;display:flex;position:relative;align-items:center;justify-content:space-between;padding:18px 14px 6px 20px;touch-action:none;gap:8px}
+  .sheet-head h2 {margin:0;overflow-wrap:anywhere;font-size:20px;line-height:1.2}
+  #sheet-close,#tasks-close {background:#ecf4f2;border-radius:50%;font-size:24px;width:44px;height:44px;flex:none}
+  #sheet-handle {position:absolute;top:0;left:25%;width:50%;min-height:24px;background:transparent}
+  #sheet-handle::before {content:"";width:40px;height:5px;border-radius:5px;background:#b9ccca}
+  #sheet-scroll {padding:0 20px calc(var(--bottom) + 12px);overflow:auto;overscroll-behavior:contain}
+  #sheet section:not([hidden]) {display:grid;gap:6px}
+  #sheet a {color:#11685d}
+  #sheet label:not([hidden]),#phone-menu button,#phone-menu a,#phone-download a {display:flex;align-items:center;min-height:48px;border-bottom:1px solid #e6eeed;gap:12px;padding:6px 0;justify-content:flex-start;font-size:16px}
+  #sheet label:not([hidden]) {flex-wrap:wrap}
+  #sheet select {max-width:100%;min-height:44px;flex:1;font-size:16px}
+  #sheet input[type=checkbox] {width:22px;height:22px;accent-color:#11685d;margin:0}
+  #phone-about {color:#476661;font-size:14px}
+  #phone-info aside {position:static;background:none;width:auto;box-shadow:none;padding:0;font-size:15px}
+  #phone-info .attribution {font-size:14px;line-height:1.8}
+  #basin-search {width:100%;font:inherit;font-size:16px;min-height:46px;padding:8px 12px;border:1px solid #89aba6;border-radius:12px;position:sticky;top:0;background:#f4faf8;z-index:1}
+  #basin-results button {width:100%;text-align:left;justify-content:space-between;gap:8px;border-bottom:1px solid #e6eeed;padding:10px 4px;overflow-wrap:anywhere}
+  #basin-results small {color:#526a68}
+  #basin-results [aria-current=true] {background:#e5f4ed;color:#08574c;font-weight:650}
+  #phone-download [aria-disabled=true] {display:none}
+  #phone-download a[href][aria-label] {font-size:0;gap:0}
+  #phone-download a[href][aria-label]::before {content:attr(aria-label);font-size:16px;overflow-wrap:anywhere}
+  #phone-details p {margin:0;padding:7px 0;border-bottom:1px solid #e6eeed;overflow-wrap:anywhere;font-size:15px}
+  #phone-details p:first-child {font-weight:650;color:#11685d}
+  #sheet.compact #phone-details p:nth-child(n+3) {display:none}
+  #sheet.compact .sheet-head h2 {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #sheet #more-details {color:#11685d;font-weight:600}
+  #tasks {max-height:calc(96dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));border-radius:18px}
+  #task-nav {overflow-x:auto;flex-wrap:nowrap}
+  #task-nav button {min-height:44px}
+  .mobile #sheet.search-open {bottom:var(--keyboard,0px);max-height:calc(92dvh - var(--keyboard,0px) - env(safe-area-inset-top))}
+  @media (max-height:460px) {
+    #phone-bar {right:calc(var(--right) + 60px);max-width:380px}
+    #phone-buttons {top:var(--top)}
+    .mobile .maplibregl-ctrl-top-right {top:calc(var(--top) + 108px)}
+    #sheet[open] {left:env(safe-area-inset-left);right:auto;max-width:min(420px,80vw)}
+  }
+}
+.mobile #sheet [hidden] {display:none!important}
