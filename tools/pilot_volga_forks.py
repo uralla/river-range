@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only whole-Volga experiment with conservative branch-transfer gates."""
 import argparse
+from contextlib import closing
 from collections import Counter, defaultdict
 import json
 import math
@@ -37,7 +38,7 @@ def discover(rows, incoming, statuses, explicit):
             trail.add(edge)
             end = rows[edge][1]
             nodes.add(end)
-            next_edges = [f for f in outgoing[end] if rows[f][3] == way]
+            next_edges = [f for f in outgoing.get(end, ()) if rows[f][3] == way]
             if len(next_edges) != 1:
                 break
             edge = next_edges[0]
@@ -56,9 +57,10 @@ def discover(rows, incoming, statuses, explicit):
             node = rows[edge][1]
             if node in main_nodes:
                 return True
-            if len(outgoing[node]) != 1:
+            next_edges = outgoing.get(node, ())
+            if len(next_edges) != 1:
                 return False
-            edge = outgoing[node][0]
+            edge = next_edges[0]
         return False
 
     safe, ambiguous, protected = [], 0, set()
@@ -110,7 +112,7 @@ def countergraph(rows, gates):
 
 
 def read_extra(path):
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         return ({fid:status for fid,status in db.execute(
                    "SELECT fid,rank_status FROM osm_segments WHERE waterway='river'")},
                 {fid:hint for fid,hint in db.execute(

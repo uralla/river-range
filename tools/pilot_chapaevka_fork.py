@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only source; produce a local Chapaevka counterfactual and audit report."""
 import argparse
+from contextlib import closing
 from collections import defaultdict, deque
 import json
 import math
@@ -19,7 +20,7 @@ RAISE_GAP = 3
 
 
 def graph(path):
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         fields = {r[1] for r in db.execute("PRAGMA table_info(osm_segments)")}
         if "basin_id" in fields:
             raise ValueError("Для опыта нужен проход по единому водосбору, не L08.")

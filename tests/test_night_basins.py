@@ -57,12 +57,12 @@ class National(unittest.TestCase):
 
     def test_rerun_skips_success_and_retries_failures(self):
         with patch.object(night,"guard",return_value=nullcontext()), patch.object(night,"calculate") as calc:
-            empty = dict(empty=True)
-            calc.side_effect = [empty, ValueError("one bad basin"), empty]
+            empty = lambda k: dict(empty=True, id=str(k))
+            calc.side_effect = [empty(1), ValueError("one bad basin"), empty(3)]
             with patch.object(night.traceback, "print_exc"), self.assertRaises(RuntimeError):
                 night.process(self.base, [1,2,3], None, None)
             self.assertEqual(calc.call_count,3)
-            calc.side_effect = [empty, empty]
+            calc.side_effect = [empty(2), empty(3)]
             night.process(self.base,[1,2,3],None,None)
             self.assertEqual(calc.call_count,4)
             self.assertEqual(calc.call_args.args[0],2)
@@ -77,3 +77,90 @@ class National(unittest.TestCase):
         self.assertEqual(r["after"]["histogram"], {1:1})
         r = night.volga_channels.experiment({}, {}, {}, None)
         self.assertFalse(r["changes"])
+
+    def test_graph_connections_close_without_garbage_collection(self):
+        import gc
+        import sqlite3
+        from contextlib import closing
+        path = self.base / "ranked.gpkg"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("""CREATE TABLE osm_segments(fid,node_from,node_to,length_m,osm_id,
+                raw_index,river_index,upstream_unique_km,braid_id,name,rank_status,headwater_hint,waterway)""")
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            before, _ = night.descriptor_usage()
+            for _ in range(50):
+                night.volga_channels.graph(path)
+                night.volga_channels.read_extra(path)
+            self.assertEqual(night.descriptor_usage()[0],before)
+        finally:
+            if enabled:
+                gc.enable()
+            gc.collect()
+
+    def test_terminal_arms_do_not_modify_graph_during_discovery(self):
+        from pilot_volga_forks import discover
+        rows = {1:(1,2,1000,"10",12,12,100,0,"Река","normal"),
+                2:(2,3,200,"10",12,12,100,1,"Река","normal"),
+                3:(2,4,50,"11",1,12,1,1,"ерик","normal")}
+        gates, ambiguous, _ = discover(rows,{2:[1],3:[2],4:[3]},
+                                       {i:"normal" for i in rows},(None,None))
+        self.assertEqual((gates,ambiguous),([],1))
+        rows[3] = (2,3,*rows[3][2:])
+        gates, _, _ = discover(rows,{2:[1],3:[2,3]},{i:"normal" for i in rows},(None,None))
+        self.assertEqual([(a,b) for a,b,_ in gates],[(1,3)])
+
+    def test_resource_failure_stops_and_resume_keeps_order(self):
+        import errno
+        def result(key):
+            folder = self.base / 'basins' / str(key) / 'run-1'
+            folder.mkdir(parents=True)
+            file = folder / 'candidate.gpkg'
+            file.write_bytes(b'fixture')
+            return dict(id=str(key),empty=False,version='run-1',sha256=night.sha(file))
+        ids = [1,2,3]
+        with patch.object(night,'guard',return_value=nullcontext()), patch.object(night,'calculate') as calc, \
+                patch.object(night.traceback,'print_exc'):
+            calc.side_effect = [result(1),OSError(errno.EMFILE,"Too many open files")]
+            with self.assertRaises(OSError):
+                night.process(self.base,ids,None,None)
+            report = night.read(self.base/'progress.json')
+            self.assertEqual((report['phase'],report['failed']),('stopped',[2]))
+            self.assertFalse((self.base/'basins/3/failed.json').exists())
+            calc.side_effect = [result(2),result(3)]
+            entries = night.process(self.base,ids,None,None)
+            self.assertEqual([e['id'] for e in entries],['1','2','3'])
+            self.assertEqual(night.read(self.base/'progress.json')['reused'],1)
+            calc.side_effect = [result(4)]
+            entries = night.process(self.base,[1,4,2,3],None,None)
+            self.assertEqual([e['id'] for e in entries],['1','4','2','3'])
+
+    def test_low_limit_and_worker_exhaustion(self):
+        import subprocess
+        with patch.object(night,"descriptor_usage",return_value=(60,64)), patch.object(night,"calculate") as calc:
+            with self.assertRaises(OSError):
+                night.process(self.base,[1,2,3],None,None)
+            calc.assert_not_called()
+        self.assertEqual(night.read(self.base/'progress.json')['phase'],'stopped')
+        self.assertTrue(night.system_failure(subprocess.CalledProcessError(
+            1,'worker',stderr='OSError: [Errno 24] Too many open files')))
+        self.assertFalse(night.system_failure(ValueError("one malformed geometry")))
+
+    def test_progress_in_live_monitor(self):
+        from backend import monitor
+        folder = self.base / "national/261207"
+        folder.mkdir(parents=True)
+        old = dict(total=1787,completed=1338,failed=list(range(449)),empty=155)
+        night.save(folder/'progress.json',old)
+        self.assertIn('ошибок 449',' '.join(monitor.basin_rows(self.base,{})))
+        night.progress(folder,'ranking',total=1787,completed=1338,reused=1338,
+                       failed=[],current=3080001840,empty=155)
+        unit = {monitor.BASINS:dict(ActiveState='active',MainPID=str(night.os.getpid()))}
+        with patch.object(monitor,'unit_snapshot',side_effect=[(unit,''),({},'')]), \
+             patch.object(monitor,'unit_journal',return_value=([],'')) as journal, \
+             patch.object(monitor,'resources',return_value=[]), patch.object(monitor,'sources',return_value=[]):
+            text = ' '.join(monitor.view(self.base,monitor.UNITS[0],mode='processes'))
+            self.assertEqual(journal.call_args.args[0],monitor.BASINS)
+            for s in ('1338/1787','ID 3080001840','осталось 449','FD ','пустых 155'):
+                self.assertIn(s,text)

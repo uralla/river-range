@@ -2,7 +2,10 @@
 import argparse
 from collections import defaultdict
 from contextlib import closing, contextmanager
+import errno
 import fcntl
+import os
+import resource
 import hashlib
 import json
 from pathlib import Path
@@ -165,8 +168,15 @@ def calculate(key, source, mask, parent, python):
         entry = dict(id=str(key), counts=counts, empty=not (counts.get("river") or counts.get("stream")))
         if entry["empty"]:
             return entry
-        run(python, ROOT / "src/pipeline/pipeline_worker.py", "--source", raw,
-            "--output", stage / "rank", "--layer", "waterways", "--rank-only")
+        with tempfile.TemporaryFile(dir=stage) as errors:
+            try:
+                run(python, ROOT / "src/pipeline/pipeline_worker.py", "--source", raw,
+                    "--output", stage / "rank", "--layer", "waterways", "--rank-only", stderr=errors)
+            except subprocess.CalledProcessError as exc:
+                errors.seek(max(0, errors.tell() - 4096))
+                exc.stderr = errors.read().decode(errors="replace")
+                print(exc.stderr, file=sys.stderr)
+                raise
         ranked = stage / "rank/01-ranked/01-ranked.gpkg"
         output = stage / "output"
         volga_channels.run(ranked, output, volga=key == VOLGA)
@@ -195,41 +205,111 @@ def valid(parent, entry):
             and sha(parent / entry["version"] / "candidate.gpkg") == entry["sha256"])
 
 
+def descriptor_usage():
+    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    # listdir temporarily opens the directory itself.
+    count = len(os.listdir("/proc/self/fd")) - 1
+    return count, None if soft == resource.RLIM_INFINITY else soft
+
+
+def system_failure(exc):
+    if isinstance(exc, MemoryError):
+        return True
+    if isinstance(exc, OSError) and exc.errno in {
+        errno.EMFILE, errno.ENFILE, errno.ENOSPC, errno.ENOMEM, errno.EDQUOT,
+        errno.EROFS, errno.EIO, errno.EAGAIN,
+    }:
+        return True
+    if isinstance(exc, subprocess.CalledProcessError) and exc.returncode < 0:
+        return True
+    if (getattr(exc, "sqlite_errorcode", 0) & 255) in {
+        sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_NOMEM,
+    }:
+        return True
+    # GDAL sometimes exposes OS errors as plain RuntimeError.
+    detail = (str(exc) + str(getattr(exc, "stderr", ""))).lower()
+    return any(s in detail for s in (
+        "too many open files", "no space left on device", "cannot allocate memory",
+        "disk quota exceeded", "read-only file system", "too many files open in system",
+        "database or disk is full", "memoryerror", "cannot open shared object file"))
+
+
+def progress(base, phase, **fields):
+    used, limit = descriptor_usage()
+    low = limit is not None and limit - used < 16
+    if low:
+        fields["error"] = f"Осталось меньше 16 дескрипторов ({used}/{limit})"
+    save(base / "progress.json", dict(**fields, phase="stopped" if low else phase, pid=os.getpid(),
+         updated=time.time(), fd_used=used, fd_limit=limit))
+    if low:
+        raise OSError(errno.EMFILE, fields["error"])
+
+
 def process(base, ids, manager, python, force=None):
-    completed, failures = [], []
-    for i, key in enumerate(ids, 1):
+    completed, failures, pending = [], [], []
+    # Count the entire verified cache first, even if failures are interleaved.
+    for i, key in enumerate(ids):
         parent = base / "basins" / str(key)
         done = parent / "done.json"
-        failed = parent / "failed.json"
-        say(f"[{i}/{len(ids)}] Водосбор {key}")
-        try:
-            if key != force and done.exists() and not failed.exists():
-                entry = read(done)
-                if valid(parent, entry):
-                    completed.append(entry)
-                    continue
-            parent.mkdir(exist_ok=True, parents=True)
-            with guard(manager):
-                save(failed, dict(status="in_progress"))
+        if i % 50 == 0:
+            progress(base, "checking", total=len(ids), checked=i, completed=len(completed))
+        if key != force and done.exists() and not (parent / "failed.json").exists():
+            entry = read(done)
+            if entry.get("id") == str(key) and valid(parent, entry):
+                completed.append(entry)
+                continue
+        pending.append(key)
+    reused = len(completed)
+    say(f"Проверено и сохранено: {reused}. К расчёту: {len(pending)}.")
+    last = None
+
+    def report(phase, **extra):
+        progress(base, phase, total=len(ids), reused=reused, completed=len(completed),
+                 empty=sum(e["empty"] for e in completed), failed=failures, last=last, **extra)
+
+    for i, key in enumerate(pending, 1):
+        parent = base / "basins" / str(key)
+        done, failed = parent / "done.json", parent / "failed.json"
+        say(f"[{i}/{len(pending)}] Водосбор {key}")
+        report("waiting", current=key)
+        parent.mkdir(exist_ok=True, parents=True)
+        with guard(manager):
+            report("ranking", current=key)
+            save(failed, dict(status="in_progress"))
+            try:
                 entry = calculate(key, base / "waterways.gpkg",
                                   base / "masks" / f"{key}.geojson", parent, python)
+                if not entry["empty"] and entry.get("id") != str(key):
+                    raise ValueError("ID результата не совпадает с заданием")
                 if key == VOLGA and entry["empty"]:
                     raise ValueError("Нет рек Волги")
                 save(done, entry)
                 failed.unlink()
                 completed.append(entry)
-        except Exception as exc:
-            traceback.print_exc()
-            save(failed, dict(status="failed", error=str(exc)))
-            failures.append(key)
-            if key == VOLGA:
-                break
-        finally:
-            save(base / "progress.json", dict(total=len(ids), completed=len(completed),
-                 empty=sum(e["empty"] for e in completed), failed=failures, last=key))
+            except Exception as exc:
+                traceback.print_exc()
+                failures.append(key)
+                last = key
+                save(failed, dict(status="failed", error=str(exc)))
+                if system_failure(exc) or key == VOLGA:
+                    report("stopped", error=str(exc)[:240])
+                    raise
+        last = key
+        report("ranking")
+    report("failed" if failures else "ranked")
     if failures:
         raise RuntimeError(f"Выпуск остановлен, повторите запуск. Ошибки: {failures}")
-    return [e for e in completed if not e["empty"]]
+    # Reuse must not change basin or feature order in the assembled map.
+    by_id = {e["id"]: e for e in completed if not e["empty"]}
+    if len(completed) != len(ids) or len(by_id) != sum(not e["empty"] for e in completed):
+        raise ValueError("Нарушена полнота списка расчётов")
+    return [by_id[str(k)] for k in ids if str(k) in by_id]
+
+
+def stage(base, phase):
+    state = read(base / "progress.json")
+    state.update(phase=phase, updated=time.time())
+    save(base / "progress.json", state)
 
 
 def combine(files, dest):
@@ -328,6 +408,7 @@ def main():
     base.mkdir(parents=True, exist_ok=True)
     with (base / "night.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        progress(base, "preparing")
         cfg = ROOT.parent / "backend-config.json"
         if not cfg.is_file():
             cfg = base / "guard.json"
@@ -362,6 +443,7 @@ def main():
             if args.basin is not None and args.basin not in ids:
                 parser.error("Нет указанного водосбора в плане")
             say(f"Выбрано водосборов: {len(ids)}")
+            progress(base, "index", total=len(ids))
             extract(world, base / "waterways.gpkg")
         if args.basin is not None:
             process(base, [args.basin], manager, python, args.basin)
@@ -369,8 +451,11 @@ def main():
             return
         entries = process(base, ids, manager, python)
         if not args.rank_only:
+            stage(base, "map_wait")
             with guard(manager):
+                stage(base, "map")
                 build_map(base, entries, stamp)
+                stage(base, "ready")
 
 
 if __name__ == "__main__":

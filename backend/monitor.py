@@ -11,7 +11,8 @@ import subprocess
 import sys
 import time
 
-UNITS = ("river-range-map.service", "river-range-tunnel.service", "river-range-volga-build.service", "river-range-preview-jobs.service",
+BASINS = "river-range-basins.service"
+UNITS = ("river-range-map.service", "river-range-tunnel.service", "river-range-volga-build.service", BASINS, "river-range-preview-jobs.service",
          "river-range-planet-download.service", "river-range-audit.service",
          "river-range-local-rivers.service", "river-range-local-relief.service",
          "river-range-schedule.service", "river-range-warm.service")
@@ -306,6 +307,48 @@ def unit_journal(name, fields):
     return lines, err
 
 
+def basin_rows(work, fields):
+    """Only sample the latest snapshot; avoid walking thousands of basin directories."""
+    try:
+        paths = (work / "national").glob("[0-9]" * 6 + "/progress.json")
+        path = max(paths, key=lambda p:p.stat().st_mtime_ns, default=None)
+        if path is None:
+            return []
+        data = read(path)
+        phase = data.get("phase")
+        pid = fields.get("MainPID")
+        live = fields.get("ActiveState") in LIVE_STATES
+        if live and pid and str(data.get("pid")) != str(pid):
+            return ["  Водосборы · запуск"]
+        label = {"preparing":"подготовка", "index":"индекс водотоков",
+                 "checking":"сверка готовых файлов", "waiting":"ожидание блокировки",
+                 "ranking":"ранжирование", "ranked":"ранги готовы", "failed":"с ошибками",
+                 "stopped":"остановлено", "map_wait":"ожидание сборки карты",
+                 "map":"сборка карты", "ready":"кандидат карты готов"}.get(phase,"последний отчёт")
+        if not live and phase in {"preparing","index","checking","waiting","ranking","map","map_wait"}:
+            label = "последний этап · " + label
+        title = f"  Водосборы {path.parent.name} · {label}"
+        if data.get("current"):
+            title += f" · ID {data['current']}"
+        if data.get("fd_used") is not None:
+            title += f" · FD {data['fd_used']}/{data.get('fd_limit') or '∞'}"
+        rows = [title]
+        total = int(data.get("total",0))
+        if total and phase == "checking":
+            rows.append(f"  Проверено {data['checked']}/{total} · сохранено {data['completed']}")
+        elif total and "completed" in data:
+            done = int(data["completed"])
+            errors = len(data.get("failed",[]))
+            rows.append(f"  Готово {done}/{total} ({100*done/total:.1f}%) · пустых {data.get('empty',0)}"
+                        f" · из прошлых запусков {data.get('reused', '—')} · ошибок {errors}"
+                        f" · осталось {max(0,total-done-errors)}")
+        if data.get("error"):
+            rows.append("  Последняя ошибка: " + str(data["error"])[:160])
+        return rows
+    except (OSError,ValueError,TypeError,KeyError):
+        return ["  Водосборы · отчёт недоступен"]
+
+
 def view(work, unit, seen=None, mode="main"):
     if mode == "tiles":
         return [CONTROL.sub(" ", line) for line in tile_rows(work)]
@@ -341,6 +384,7 @@ def view(work, unit, seen=None, mode="main"):
         output.append(f"  {marker} {name}: {state or '?'}/{fields.get('SubState','?')}"
                       f"  {status} PID {fields.get('MainPID','—')} RAM {human(fields.get('MemoryCurrent'))}"
                       f"  CPU {cpu(fields.get('CPUUsageNSec'))} {selected}")
+    output += basin_rows(work, users.get(BASINS, {}))
     if not users and user_err:
         output.append("  " + user_err)
     if unit in SYSTEM_UNITS and not systems and system_err:
