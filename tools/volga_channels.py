@@ -108,7 +108,7 @@ def local_pairs(rows, outgoing, incoming, eligible):
             yield fs
 
 
-def ranks(rows, incoming, groups, eligible, raw, gates, protected):
+def ranks(rows, incoming, groups, eligible, raw, gates, protected, *, allow_growth=False):
     blocked = {(a, b) for a, b, _ in gates}
     outgoing = defaultdict(list)
     for f, r in rows.items():
@@ -135,7 +135,7 @@ def ranks(rows, incoming, groups, eligible, raw, gates, protected):
     if any(len({result[f] for f in fs}) > 1 for fs in equal):
         raise ValueError("Разные ранги на защищённой косе")
     for f, r in rows.items():
-        if not 1 <= raw[f] <= result[f] <= r[5]:
+        if not 1 <= raw[f] <= result[f] or (not allow_growth and result[f] > r[5]):
             raise ValueError(f"Недопустимый ранг FID {f}")
         for p in incoming.get(r[0], ()):
             if (p, f) not in blocked and result[p] > result[f]:

@@ -112,7 +112,7 @@ def catalog(edges):
         yield seed, members, longest
 
 
-def inspect(edges, gates, emit):
+def inspect(edges, gates, emit, lake_outlet=None):
     incoming, outgoing = defaultdict(list), defaultdict(list)
     for e in edges:
         if not math.isfinite(e.length) or e.length < 0 or not math.isfinite(e.upstream):
@@ -126,7 +126,7 @@ def inspect(edges, gates, emit):
         if groups[e.u] == groups[e.v]:
             cycles.add(groups[e.u])
             emit("cycle", e, None, groups[e.u])
-        if not parents and e.rank > (e.hint or 1):
+        if not parents and e.fid != lake_outlet and e.rank > (e.hint or 1):
             emit("high_start" if e.hint else "open_start", e, None, None)
         if e.rank - e.raw >= 10:
             emit("raise_10", e, None, None)
@@ -196,7 +196,9 @@ def one(folder, key, w):
                   e.rank, e.raw, e.hint, e.braid, cycle, e.u, e.v])
             counts[kind] += 1
 
-        result = inspect(edges, gates, emit)
+        lake = entry.get("lake", {})
+        outlet = lake.get("fid") if lake.get("status") == "applied" else None
+        result = inspect(edges, gates, emit, outlet)
         w.db.execute("INSERT INTO basins VALUES(NULL,?,?,?,?,?,?,?,?,?)",
                      (key, entry["version"], entry["name"], result["candidate"], result["outlet"],
                       result.get("outlet_way"), result["outlets"], result["stopped_cycle"],

@@ -1,3 +1,5 @@
+> Основной запуск теперь использует [Geofabrik](geofabrik.md). Ниже описан резервный режим с явным ключом --planet.
+
 # Полные водосборы России из локального Planet
 
 На exje-bkp от имени uralla запускать вручную. Служба продолжает работать
@@ -6,7 +8,7 @@
 ```bash
 cd /mnt/nod/river-range/git &&
 git pull --ff-only &&
-bash deploy/night-basins.sh --snapshot 261207 &&
+bash deploy/night-basins.sh --planet --snapshot 261207 &&
 journalctl --user -fu river-range-basins.service -o cat
 ```
 
@@ -51,7 +53,7 @@ journalctl --user -u river-range-basins.service -n 25 --no-pager -o cat
 # Для остановки при необходимости
 systemctl --user stop river-range-basins.service
 # Принудительный пересчёт только Волги
-bash deploy/night-basins.sh --snapshot 261207 --basin 2080068680
+bash deploy/night-basins.sh --planet --snapshot 261207 --basin 2080068680
 ```
 
 После окончания отдельного прохода повторить обычный запуск. Он проверит

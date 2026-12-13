@@ -89,7 +89,7 @@ def extract(world, dest):
             if not db.execute("SELECT 1 FROM rtree_waterways_geom LIMIT 1").fetchone():
                 raise ValueError("Нет индекса водотоков")
         return
-    say("Строю единый пространственный индекс водотоков Planet без расчёта рангов")
+    say("Строю единый пространственный индекс водотоков без расчёта рангов")
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         out = Path(tmp) / "waterways.gpkg"
         run("ogr2ogr", "--config", "CPL_TMPDIR", tmp, "-f", "GPKG", "-nln", "waterways",
@@ -182,6 +182,13 @@ def calculate(key, source, mask, parent, python):
         output = stage / "output"
         volga_channels.run(ranked, output, volga=key == VOLGA)
         gpkg = output / "candidate.gpkg"
+        lake = source.parent / f"lake-{key}.json"
+        if lake.exists():
+            import lake_transfer
+            result = lake_transfer.apply(gpkg, read(lake), read(output / "comparison.json"))
+            save(output / "lake-transfer.json", result)
+            entry["lake"] = {k:v for k,v in result.items() if k not in ("inlet_nodes", "starts")}
+            say(f"Озеро {entry['lake']}")
         with closing(sqlite3.connect(gpkg)) as db:
             db.execute(f"ALTER TABLE osm_segments ADD COLUMN basin_id TEXT NOT NULL DEFAULT '{int(key)}'")
             db.commit()
@@ -387,6 +394,8 @@ def build_map(base, entries, stamp, work=WORK):
         meta = read(manifest)
         meta.update(basins=catalog, minzoom=2, hasContext=(http / "qa-context.json").is_file(),
                     hasRelief=(http / "relief-tiles.json").is_file())
+        if (base / "inputs.json").is_file() and "sources" in read(base / "inputs.json"):
+            meta["osm_provider"] = "Geofabrik"
         basin_catalog.publish(work, base, manifest, meta)
         save(manifest, meta)
         save(http / "current.json", meta)

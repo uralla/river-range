@@ -1,4 +1,4 @@
-"""Plan full catchment coverage and rank isolated Geofabrik trials."""
+"""Check coverage and build independent Geofabrik basins or an unpublished national map."""
 import argparse
 import fcntl
 import hashlib
@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 
 from osgeo import ogr, gdal
 import night_basins as night
+import lake_transfer
 
 CACHE = Path("/mnt/nod/geofabrik")
 INDEX = "https://download.geofabrik.de/index-v1.json"
@@ -178,7 +179,7 @@ def waterways(tmp, sources):
     return out
 
 
-def trial(root, masks, report, keys):
+def trial(root, masks, report, keys, *, build=False):
     # Independent work tree and no publication. Reuse the national job's lock policy.
     cfg = night.ROOT.parent / "backend-config.json"
     if not cfg.is_file():
@@ -193,13 +194,31 @@ def trial(root, masks, report, keys):
     with night.guard(manager), tempfile.TemporaryDirectory(dir=root) as folder:
         tmp = Path(folder)
         sources = acquire(report, keys, masks, tmp)
-        receipt = dict(sources=sources, masks={str(k):report["basins"][str(k)]["mask_sha256"] for k in keys},
+        stamp = next(iter(sources.values()))["timestamp"]
+        plan = night.read(masks / "plan.json")
+        rules = [r for r in night.read(lake_transfer.REFERENCE)
+                 if r["mode"] == "pilot" and r["basin"] in keys]
+        static = night.basin_catalog.static_inputs(night.read(masks.parent / "inputs.json")) if not (
+            masks.parent / "source.json").exists() else night.read(masks.parent / "source.json")["static"]
+        code = [Path(__file__), Path(night.__file__), Path(lake_transfer.__file__),
+                Path(night.volga_channels.__file__), night.ROOT / "tools/pilot_volga_forks.py",
+                night.ROOT / "tools/pilot_chapaevka_fork.py", *sorted((night.ROOT / "src/pipeline").glob("*.py"))]
+        receipt = dict(**static, sources=sources, osm=night.snapshot(stamp),
+                       lake_rules=rules, code={p.name:night.sha(p) for p in code},
+                       plan_sha256=night.sha(masks / "plan.json"), masks={str(k):report["basins"][str(k)]["mask_sha256"] for k in keys},
                        filter=night.planet.WATERWAY)
         version = hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()[:20]
         base = root / version
         base.mkdir(exist_ok=True)
         night.save(base / "inputs.json", receipt)
         (base / "masks").mkdir(exist_ok=True)
+        night.save(base / "masks/plan.json", dict(plan, ids=keys))
+        for rule in rules:
+            target = base / f"lake-{rule['basin']}.json"
+            if not target.exists():
+                night.say(f"Проверяю полигон {rule['name']}")
+                country = tmp / f"{list(sources).index('russia')}.osm.pbf"
+                night.save(target, lake_transfer.extract(rule, country, tmp, night.run))
         for k in keys:
             dest = base / "masks" / f"{k}.geojson"
             shutil.copyfile(masks / dest.name, dest)
@@ -208,7 +227,23 @@ def trial(root, masks, report, keys):
         gpkg = base / "waterways.gpkg"
         if not gpkg.exists():
             night.extract(waterways(tmp, sources), gpkg)
-    night.process(base, keys, manager, python)
+    night.say(f"Каталог Geofabrik: {base}")
+    entries = night.process(base, keys, manager, python)
+    for rule in rules:
+        result = next((e.get("lake") for e in entries if e["id"] == str(rule["basin"])), None)
+        night.say(f"Контроль озера {result}")
+        if not result or result["status"] != "applied":
+            night.stage(base, "failed")
+            raise ValueError(f"{rule['name']}: нужна ручная проверка, выпуск не собран. {base}")
+    if build:
+        if keys != plan["ids"]:
+            raise ValueError("Нельзя собрать Россию по неполному плану")
+        night.stage(base, "map_wait")
+        with night.guard(manager):
+            night.stage(base, "map")
+            night.build_map(base, entries, stamp)
+            night.stage(base, "ready")
+        night.save(root / "candidate.json", night.read(base / "candidate.json"))
     night.say(f"Результаты: {base}/basins")
 
 
@@ -216,6 +251,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", default="261207", type=lambda s: s if len(s)==6 and s.isdigit() else parser.error("YYMMDD"))
     parser.add_argument("--index", type=Path)
+    parser.add_argument("--rank-only", action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--basin", type=int)
     group.add_argument("--all", action="store_true")
@@ -256,7 +292,7 @@ def main():
         night.save(root / (name + "-gaps.geojson"), gaps)
         night.say(f"{root} {report['summary']} {sorted(report['files'])}")
         if args.basin is not None or args.all:
-            trial(root, masks, report, keys)
+            trial(root, masks, report, keys, build=args.all and not args.rank_only)
 
 
 if __name__ == "__main__":

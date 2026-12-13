@@ -1,0 +1,6 @@
+[
+  {"name":"Байкал","wikidata":"Q5513","basin":3080004740,"outlet":"Ангара","control":"Селенга","mode":"pilot","source":"https://www.wikidata.org/wiki/Q5513"},
+  {"name":"Онежское озеро","wikidata":"Q166162","outlet":"Свирь","mode":"review","source":"https://www.wikidata.org/wiki/Q166162"},
+  {"name":"Ладожское озеро","wikidata":"Q15288","outlet":"Нева","mode":"review","source":"https://www.wikidata.org/wiki/Q15288"},
+  {"name":"Телецкое озеро","wikidata":"Q217109","outlet":"Бия","mode":"review","source":"https://www.wikidata.org/wiki/Q217109"}
+]
