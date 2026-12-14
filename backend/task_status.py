@@ -1,6 +1,7 @@
 """Public read-only task snapshot. Never forward process arguments or raw logs."""
 from contextlib import closing
 from datetime import datetime
+import fcntl
 import json
 from pathlib import Path
 import re
@@ -190,6 +191,16 @@ def tiles(store, data, now):
                         eta=number(warm.get("eta")),units="тайлов")
 
 
+SOURCE_REASONS = {
+    "changed": "Geofabrik сменил MD5 во время загрузки",
+    "md5": "MD5 файла не совпадает с опубликованной суммой",
+    "checksum": "Некорректная контрольная сумма Geofabrik",
+    "network": "Сбой сети или таймаут",
+    "http": "Временная ошибка HTTP",
+    "failed": "Не удалось обновить источник",
+}
+
+
 def sources(work, cache, data):
     for path in sorted((work/"planet-west").glob("??????/world-source.json"),reverse=True)[:3]:
         row = monitor.read(path)
@@ -202,9 +213,26 @@ def sources(work, cache, data):
         status = monitor.read(path)
         row = monitor.read(path.with_suffix(".json"))
         action = status.get("action")
-        if action not in ("checking","downloading","updated","reused","local","downloaded","error"):
+        if action in ("checking", "retry", "downloading"):
+            try:
+                with (cache/"locks"/path.stem).open("r") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    action = "interrupted"
+            except OSError:
+                pass
+        if action not in ("interrupted","retry","checking","downloading","updated","reused","local","downloaded","error"):
             action = "unknown"
-        data["sources"].append(dict(name=path.stem,snapshot=date(row.get("timestamp")),
+        extra = {}
+        attempt, attempts = number(status.get("attempt")), number(status.get("attempts"))
+        if attempt and attempts and attempt <= attempts <= 10:
+            extra.update(attempt=attempt, attempts=attempts)
+        if action in ("retry","error","checking","downloading"):
+            reason = SOURCE_REASONS.get(token(status.get("reason")))
+            if reason:
+                extra["reason"] = reason
+        if action == "retry":
+            extra["retry_at"] = number(status.get("retry_at"))
+        data["sources"].append(dict(name=path.stem,snapshot=date(row.get("timestamp")), **extra,
                                     checked=number(row.get("checked")),size=number(row.get("size")),state=action))
 
 

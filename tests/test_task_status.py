@@ -10,6 +10,28 @@ from backend import task_status as tasks
 
 
 class Status(unittest.TestCase):
+    def test_source_retry(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"metadata").mkdir()
+            (root/"locks").mkdir()
+            key = "europe+finland+finland"
+            path = root/"metadata"/(key+".status")
+            path.write_text(json.dumps(dict(action="retry",attempt=1,attempts=4,reason="md5",
+                                            error="PRIVATE",url="PRIVATE",retry_at=123)))
+            data = dict(sources=[])
+            with (root/"locks"/key).open("w") as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX)
+                tasks.sources(root,root,data)
+            item = data["sources"][0]
+            self.assertEqual((item["state"], item["attempt"],item["retry_at"]),("retry",1,123))
+            self.assertIn("MD5",item["reason"])
+            self.assertNotIn("PRIVATE",json.dumps(data))
+            tasks.sources(root,root,data)
+            self.assertEqual(data["sources"][-1]["state"],"interrupted")
+            self.assertNotIn("retry_at",data["sources"][-1])
+
     def test_public_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

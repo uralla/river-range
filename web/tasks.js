@@ -9,7 +9,7 @@
     active:"Работает", running:"В работе", inactive:"Остановлено", activating:"Запуск",
     deactivating:"Остановка", reloading:"Перезапуск", checking:"Проверка", queued:"В очереди",
     waiting:"Ожидает", downloaded:"Загружено", updated:"Обновлено", reused:"Проверено",
-    local:"Локальный файл",downloading:"Загрузка"
+    retry:"Ожидает повтора",local:"Локальный файл",downloading:"Загрузка"
   };
   let tab = "active", data, timer, request;
   const stamp = t => t ? new Date(t*1000).toLocaleString("ru-RU") : "—";
@@ -92,7 +92,10 @@
     } else if (tab==="sources") {
       card("Общий кэш Geofabrik",data.cache_enabled?"Включён":"Отключён",!data.cache_enabled);
       for (const s of data.sources) detail(stateCard(s.name,s.state),
-        "Снимок "+stamp(s.snapshot),s.checked && "проверка "+stamp(s.checked),s.size && bytes(s.size));
+        "Снимок "+stamp(s.snapshot),s.checked && "проверка "+stamp(s.checked),s.size && bytes(s.size),
+        s.attempt && "попытка "+s.attempt+" из "+s.attempts,
+        s.reason && (["checking","downloading"].includes(s.state) ? "ранее — " : "")+s.reason,
+        s.retry_at && "следующая попытка "+stamp(s.retry_at));
     } else if (tab==="tiles") {
       const t=data.tiles;
       if (t.active!=null) detail(card("Построение тайлов","В очереди "+(t.waiting??"—")),
