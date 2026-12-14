@@ -158,6 +158,18 @@ class LakeTest(unittest.TestCase):
         self.assertEqual([r["status"] for r in results], ["review", "review"])
         self.assertEqual(path.read_bytes(), before)
 
+    def test_production_and_survey(self):
+        import geofabrik
+        ids = [2080028310,3080001840,3080004740]
+        for k, west in zip(ids,[30,80,100]):
+            night.planet.mask_geometry(self.root/f"{k}.geojson", lake.ogr.CreateGeometryFromWkt(
+                f"POLYGON (({west} 50,{west+10} 50,{west+10} 63,{west} 63,{west} 50))"))
+        rules = geofabrik.production_rules(self.root, ids, ids)
+        self.assertEqual([r["outlet"] for r in rules], ["Ангара","Свирь","Нева","Бия"])
+        self.assertEqual(geofabrik.production_rules(self.root, ids, ids[:1]), rules[1:3])
+        self.assertEqual([r["outlet"] for r in geofabrik.lake_plan(self.root,ids,"survey")],
+                         ["Волхов","Волга"])
+
     def test_plan_and_partial_report(self):
         import geofabrik
         key = 123

@@ -179,8 +179,8 @@ def waterways(tmp, sources):
     return out
 
 
-def lake_plan(masks, ids):
-    rules = [r for r in night.read(lake_transfer.REFERENCE) if r["mode"] == "batch"]
+def lake_plan(masks, ids, mode="batch"):
+    rules = [r for r in night.read(lake_transfer.REFERENCE) if r["mode"] == mode]
     points = {}
     for rule in rules:
         if "anchor" in rule:
@@ -209,6 +209,15 @@ def lake_plan(masks, ids):
     return rules
 
 
+def production_rules(masks, ids, keys):
+    rules = [r for r in night.read(lake_transfer.REFERENCE)
+             if r["mode"] == "pilot" and r["basin"] in keys]
+    # Resolve anchors against the full static catalog even for a single rebuild.
+    if set(keys) - {r["basin"] for r in rules}:
+        rules.extend(r for r in lake_plan(masks, ids) if r["basin"] in keys)
+    return rules
+
+
 def lake_summary(base, rules, stamp):
     checks = []
     for rule in rules:
@@ -227,7 +236,7 @@ def lake_summary(base, rules, stamp):
     ok = all(r["status"] in ("applied", "connected") for r in checks)
     summary = dict(osm=night.snapshot(stamp), path=str(base), lakes=checks, status="passed" if ok else "review")
     night.save(base / "lake-results.json", summary)
-    night.save(base.parent / "lake-results.json", summary)
+    night.save(base.parent / ("survey-results.json" if rules[0]["mode"] == "survey" else "lake-results.json"), summary)
     return ok
 
 
@@ -248,8 +257,7 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
         sources = acquire(report, keys, masks, tmp)
         stamp = next(iter(sources.values()))["timestamp"]
         plan = night.read(masks / "plan.json")
-        rules = batch or [r for r in night.read(lake_transfer.REFERENCE)
-                 if r["mode"] == "pilot" and r["basin"] in keys]
+        rules = batch or production_rules(masks, plan["ids"], keys)
         static = night.basin_catalog.static_inputs(night.read(masks.parent / "inputs.json")) if not (
             masks.parent / "source.json").exists() else night.read(masks.parent / "source.json")["static"]
         code = [Path(__file__), Path(__file__).with_name("continuity.py"), Path(night.__file__), Path(lake_transfer.__file__),
@@ -280,7 +288,7 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
                         if not batch:
                             raise
                         lakes.append(dict(rule=rule, error=str(exc)))
-            night.save(target, lakes if batch else lakes[0])
+            night.save(target, lakes if batch or len(lakes)>1 else lakes[0])
         for k in keys:
             dest = base / "masks" / f"{k}.geojson"
             shutil.copyfile(masks / dest.name, dest)
@@ -302,7 +310,9 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
         return
     entries = night.process(base, keys, manager, python)
     for rule in rules:
-        result = next((e.get("lake") for e in entries if e["id"] == str(rule["basin"])), None)
+        result = next((item for e in entries if e["id"] == str(rule["basin"])
+                       for item in e.get("lakes", [])
+                       if item.get("wikidata") == rule["wikidata"]), None)
         night.say(f"Контроль озера {result}")
         if not result or result["status"] not in ("applied", "connected"):
             night.stage(base, "failed")
@@ -326,6 +336,7 @@ def main():
     parser.add_argument("--rank-only", action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--basin", type=int)
+    group.add_argument("--survey", action="store_true")
     group.add_argument("--lakes", action="store_true")
     group.add_argument("--all", action="store_true")
     args = parser.parse_args()
@@ -353,7 +364,7 @@ def main():
             with urlopen(INDEX, timeout=90) as response:
                 index = json.load(response)
         keys = ids if args.basin is None else [args.basin]
-        batch = lake_plan(masks, ids) if args.lakes else None
+        batch = lake_plan(masks, ids, "survey" if args.survey else "batch") if args.lakes or args.survey else None
         if batch:
             keys = list(dict.fromkeys(r["basin"] for r in batch))
             night.say(f"Пакет озёр, бассейны {keys}")

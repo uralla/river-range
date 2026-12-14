@@ -152,6 +152,14 @@ def main():
             ("lakes",recheck,(night.WORK/"geofabrik"/args.snapshot/args.trial,args.pbf,out,args.outlines_from))]:
             try:
                 summary[name] = fn(*params)
+                if name == "national" and args.outlines_from:
+                    prior = args.outlines_from/"remaining.geojson"
+                    if prior.is_file():
+                        from collections import Counter
+                        previous = night.read(prior)["features"]
+                        summary[name]["previous_errors"] = Counter(
+                            f["properties"].get("detail", "unknown") for f in previous
+                            if f["properties"].get("cause") == "check_error")
             except Exception as exc:
                 import traceback
                 traceback.print_exc()

@@ -72,6 +72,9 @@ def scan(path, key, report, plan=None):
                            before_km=left[6], after_km=right[6], gap_m=gap,
                            loss=loss, rank_drop=rank_drop, gate=b in gates, join=confluence,
                            from_lon=xy(a,1)[0], from_lat=xy(a,1)[1])
+            if gap is not None:
+                item["properties"].update(parent_x=xy(a,0)[0], parent_y=xy(a,0)[1],
+                                          child_x=xy(b,1)[0], child_y=xy(b,1)[1])
             if target:
                 control.append(item)
             if rank_drop or loss:
@@ -265,6 +268,8 @@ def audit(base, out):
     night.save(out/"continuity.geojson",dict(type="FeatureCollection",features=points))
     import gap_review
     summary["gap_causes"] = gap_review.review(base, out, remaining)
+    for field in ("direction", "detail", "mask_review"):
+        summary[field] = Counter(i["properties"][field] for i in remaining if field in i["properties"])
     night.save(out/"remaining.geojson",dict(type="FeatureCollection",features=remaining))
     night.save(out/"precision.json",changes)
     night.save(out/"continuity.json",summary)

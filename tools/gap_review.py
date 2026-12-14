@@ -63,8 +63,62 @@ def classify(points, mask):
     return dict(cause=cause, path_m=total, outside_m=outside, boundary_m=border)
 
 
+def direction(lines, p, a, b):
+    if "parent_x" not in p:
+        return "unknown"
+    ends = [(p["parent_x"],p["parent_y"]), a, b, (p["child_x"],p["child_y"])]
+    found = []
+    for line in lines:
+        offsets = [positions(line, q) for q in ends]
+        if all(offsets):
+            if any(len(o) != 1 for o in offsets):
+                return "ambiguous"
+            found.append([next(iter(o)) for o in offsets])
+    if len(found) != 1:
+        return "ambiguous"
+    start, left, right, end = found[0]
+    if start >= left or right >= end:
+        return "fragment_reversed"
+    if left < right:
+        return "forward"
+    return "pair_reversed" if end <= start else "overlap"
+
+
+def proposal(points, p, layer, mask):
+    # Preview only. A narrow corridor cannot reassign ownership across divides.
+    if (p["cause"] != "outside" or p["direction"] != "forward" or
+            p["path_m"] > 100 or p["gate"] or p["join"] or not p["rank_drop"]
+            or not p["loss"] or p["way"] != p["from_way"]):
+        return None
+    line = ogr.Geometry(ogr.wkbLineString)
+    for xy in points:
+        line.AddPoint_2D(*xy)
+    if not line.IsSimple():
+        return None
+    # Buffer in local azimuthal equidistant coordinates, never in degrees.
+    from osgeo import osr
+    src, dst = osr.SpatialReference(), osr.SpatialReference()
+    src.ImportFromEPSG(4326)
+    src.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    dst.ImportFromProj4(f"+proj=aeqd +lat_0={points[0][1]} +lon_0={points[0][0]} +datum=WGS84 +units=m")
+    line.Transform(osr.CoordinateTransformation(src,dst))
+    strip = line.Buffer(2)
+    strip.Transform(osr.CoordinateTransformation(dst,src))
+    if strip.GetEnvelope()[1]-strip.GetEnvelope()[0] > 1:
+        return None
+    layer.SetSpatialFilter(strip)
+    if any(str(row["osm_id"]) != str(p["way"]) for row in layer):
+        p["mask_review"] = "other_waterway"
+        return None
+    patch = strip.Difference(mask)
+    if patch and not patch.IsEmpty() and patch.IsValid() and patch.GetGeometryName() == "POLYGON":
+        p["mask_review"] = "preview"
+        return dict(type="Feature", properties=p, geometry=json.loads(patch.ExportToJson()))
+    return None
+
+
 def review(base, out, items):
-    counts, paths = Counter(), []
+    counts, paths, proposals = Counter(), [], []
     db = layer = key = None
     for feature in items:
         p = feature["properties"]
@@ -82,15 +136,25 @@ def review(base, out, items):
                                        *(max(x,y)+1e-6 for x,y in zip(a,b)))
             lines = [r.GetGeometryRef().GetPoints(2) for r in layer
                      if str(r["osm_id"]) == str(p["way"])]
+            p["direction"] = direction(lines, p, a, b)
             cause, points = source_path(lines, a, b)
             if points:
                 if key != p["basin"]:
                     data = night.read(base/"masks"/(p["basin"]+".geojson"))
                     shape = ogr.CreateGeometryFromJson(json.dumps(data["features"][0]["geometry"]))
+                    repaired = bool(shape and not shape.IsValid())
+                    if repaired:
+                        shape = night.planet.union([shape.MakeValid()])
                     if not shape or shape.IsEmpty() or not shape.IsValid():
                         raise ValueError("Некорректная маска")
                     key, mask = p["basin"], shape
                 p.update(classify(points, mask))
+                if repaired:
+                    p["mask_review"] = "invalid_original"
+                elif p["direction"] == "forward":
+                    patch = proposal(points,p,layer,mask)
+                    if patch:
+                        proposals.append(patch)
                 paths.append(dict(type="Feature", properties=p,
                                   geometry=dict(type="LineString", coordinates=points)))
             else:
@@ -98,5 +162,6 @@ def review(base, out, items):
         except (ValueError, RuntimeError, OSError, KeyError, IndexError) as exc:
             p.update(cause="check_error", detail=str(exc))
         counts[p["cause"]] += 1
+    night.save(out/"mask-preview.geojson", dict(type="FeatureCollection", features=proposals))
     night.save(out/"gap-paths.geojson", dict(type="FeatureCollection", features=paths))
     return counts

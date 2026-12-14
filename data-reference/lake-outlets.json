@@ -2,5 +2,7 @@
   {"name":"Байкал","wikidata":"Q5513","basin":3080004740,"outlet":"Ангара","control":"Селенга","mode":"pilot","source":"https://www.wikidata.org/wiki/Q5513"},
   {"name":"Онежское озеро","wikidata":"Q166162","outlet":"Свирь","mode":"batch","source":"https://www.wikidata.org/wiki/Q166162","control":"Водла","anchor":[35.5,61.7]},
   {"name":"Ладожское озеро","wikidata":"Q15288","outlet":"Нева","mode":"batch","source":"https://www.wikidata.org/wiki/Q15288","control":"Свирь","anchor":[31.5,60.5],"requires":"Q166162"},
-  {"name":"Телецкое озеро","wikidata":"Q217109","outlet":"Бия","mode":"batch","source":"https://www.wikidata.org/wiki/Q217109","control":"Чулышман","basin":3080001840}
+  {"name":"Телецкое озеро","wikidata":"Q217109","outlet":"Бия","mode":"batch","source":"https://www.wikidata.org/wiki/Q217109","control":"Чулышман","basin":3080001840},
+  {"name":"Ильмень","wikidata":"Q203462","outlet":"Волхов","control":"Мста","anchor":[31.3,58.25],"mode":"survey","source":"https://www.wikidata.org/wiki/Q203462"},
+  {"name":"Рыбинское водохранилище","wikidata":"Q375029","outlet":"Волга","control":"Молога","anchor":[38.4,58.5],"mode":"survey","source":"https://www.wikidata.org/wiki/Q375029"}
 ]

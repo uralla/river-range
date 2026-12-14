@@ -196,7 +196,7 @@ def calculate(key, source, mask, parent, python):
                 results = lake_transfer.batch(gpkg, lakes, report)
                 save(output / "lake-transfer.json", results)
             else:
-                results = [lake_transfer.apply(gpkg, lakes, report)]
+                results = [dict(lake_transfer.apply(gpkg, lakes, report), wikidata=lakes["rule"]["wikidata"])]
                 save(output / "lake-transfer.json", results[0])
             entry["lakes"] = [{k:v for k,v in item.items() if k not in ("inlet_nodes", "starts")}
                               for item in results]
