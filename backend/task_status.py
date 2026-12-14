@@ -11,7 +11,7 @@ from . import monitor
 
 TITLES = {
     "basins": "Бассейны России", "catalog": "Справочник суббассейнов",
-    "geofabrik": "Расчёт Geofabrik", "coverage": "Покрытие Geofabrik",
+    "water-check": "Проверка рек и озёр", "geofabrik": "Расчёт Geofabrik", "coverage": "Покрытие Geofabrik",
     "volga-build": "Сборка Волги", "planet-download": "Загрузка Planet",
     "audit": "Проверка качества", "local-rivers": "Расчёт рек",
     "local-relief": "Рельеф", "schedule": "Расчёт по расписанию", "warm": "Прогрев тайлов",

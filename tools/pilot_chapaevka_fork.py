@@ -19,10 +19,11 @@ MAIN_NAMES = {"волга"}
 RAISE_GAP = 3
 
 
-def graph(path):
+def graph(path, *, basin=None):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         fields = {r[1] for r in db.execute("PRAGMA table_info(osm_segments)")}
-        if "basin_id" in fields:
+        if "basin_id" in fields and (basin is None or
+                db.execute("SELECT 1 FROM osm_segments WHERE basin_id IS NOT ? LIMIT 1", (str(basin),)).fetchone()):
             raise ValueError("Для опыта нужен проход по единому водосбору, не L08.")
         rows = {r[0]:r[1:] for r in db.execute("""SELECT fid,node_from,node_to,length_m,osm_id,
             raw_index,river_index,upstream_unique_km,braid_id,name,rank_status

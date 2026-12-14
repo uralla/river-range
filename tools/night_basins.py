@@ -182,6 +182,10 @@ def calculate(key, source, mask, parent, python):
         output = stage / "output"
         volga_channels.run(ranked, output, volga=key == VOLGA)
         gpkg = output / "candidate.gpkg"
+        if key == 3080004740:
+            import continuity
+            entry["yenisei"] = continuity.check_new_run(source.parent, output)
+            say(f"Контроль Енисея {entry['yenisei']}")
         lake = source.parent / f"lake-{key}.json"
         if lake.exists():
             import lake_transfer
@@ -354,6 +358,16 @@ def combine(files, dest, tick=None):
 
 
 def build_map(base, entries, stamp, work=WORK):
+    for entry in entries:
+        if str(entry["id"]) == "3080004740":
+            import continuity
+            folder = base / "basins" / str(entry["id"]) / entry["version"]
+            _, control = continuity.scan(folder/"candidate.gpkg", continuity.YEN, read(folder/"comparison.json"))
+            save(base/"yenisei-control.geojson",dict(type="FeatureCollection",features=control))
+            check = control[0]["properties"] if len(control) == 1 else None
+            if (not check or check["loss"] or check["rank_drop"] or
+                    check["kind"] == "way_gap" or check["after"] < 10):
+                raise ValueError("Енисей: проверьте стык OSM 76080932 перед сборкой карты")
     release = "ru-" + time.strftime("%Y%m%d-%H%M%S")
     dest = base / release
     with tempfile.TemporaryDirectory(dir=base) as tmp:

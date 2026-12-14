@@ -215,3 +215,26 @@ class LakeTest(unittest.TestCase):
         self.assertGreater(ladoga["after_km"],onega["after_km"])
         self.assertGreater(teletskoe["after"], teletskoe["before"])
         self.assertFalse((self.root/"candidate.json").exists())
+
+    def test_existing_lake_connection(self):
+        path = self.db()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE osm_segments SET node_to=5 WHERE fid=3")
+            db.execute("UPDATE osm_segments SET upstream_unique_km=25 WHERE fid IN (4,5)")
+        before = path.read_bytes()
+        result = lake.apply(path,dict(rule=RULE,geometry=SHAPE),dict(gates=[]))
+        self.assertEqual(result["status"],"connected")
+        self.assertEqual(path.read_bytes(),before)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE osm_segments SET river_index=9 WHERE fid=3")
+        result = lake.apply(path,dict(rule=RULE,geometry=SHAPE),dict(gates=[]))
+        self.assertEqual(result["status"],"review")
+
+    def test_repair(self):
+        shape = dict(type="Polygon",coordinates=[[[0,0],[1,0],[1,1],[.5,1],[.5,.9],[.5,1],[0,1],[0,0]]])
+        fixed = lake.polygon_record(RULE,shape)
+        self.assertTrue(lake.ogr.CreateGeometryFromJson(json.dumps(fixed["geometry"])).IsValid())
+        self.assertLessEqual(fixed["repair_pct"],.1)
+        shape["coordinates"] = [[[0,0],[2,2],[0,2],[1,0],[0,0]]]
+        with self.assertRaises(ValueError):
+            lake.polygon_record(RULE,shape)

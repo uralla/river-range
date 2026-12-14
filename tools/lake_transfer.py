@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import sqlite3
 
-from osgeo import ogr
+from osgeo import ogr, osr
 import volga_channels as channels
 from pilot_volga_forks import countergraph
 from water_geometry import parts
@@ -23,51 +23,110 @@ def extract(rule, source, tmp, run):
     features = json.loads(out.read_text())["features"]
     if len(features) != 1:
         raise ValueError(f"{rule['name']}: полигонов {len(features)}, нужна проверка")
-    shape = ogr.CreateGeometryFromJson(json.dumps(features[0]["geometry"]))
-    if shape.IsEmpty() or not shape.IsValid() or shape.GetArea() <= 0:
-        raise ValueError("Непригодный полигон озера")
-    return dict(rule=rule, geometry=features[0]["geometry"])
+    return polygon_record(rule, features[0]["geometry"])
 
 
-def identify(db, rows, incoming, lake):
+def polygon_record(rule, geometry):
+    from prepare_planet import union
+    shape = ogr.CreateGeometryFromJson(json.dumps(geometry))
+    if not shape or shape.IsEmpty() or shape.GetArea() <= 0:
+        raise ValueError("Пустой полигон озера")
+    before = shape.GetArea()
+    if shape.IsValid():
+        return dict(rule=rule, geometry=geometry, repair_pct=0)
+    fixed = union([shape.MakeValid()])
+    change = abs(fixed.GetArea() / before - 1) * 100
+    if not fixed.IsValid() or not math.isfinite(change) or change > 0.1:
+        raise ValueError(f"Проверьте MakeValid, изменение площади {change:.5f}%")
+    return dict(rule=rule, geometry=json.loads(fixed.ExportToJson()), repair_pct=change)
+
+
+def shoreline(shape):
+    # Transform once to a local metric CRS. Only named candidates need distances.
+    west, east, south, north = shape.GetEnvelope()
+    src, dst = osr.SpatialReference(), osr.SpatialReference()
+    src.ImportFromEPSG(4326)
+    src.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    dst.ImportFromEPSG(32601 + int(((west+east)/2 + 180)//6))
+    transform = osr.CoordinateTransformation(src, dst)
+    edge = shape.Boundary()
+    edge.Transform(transform)
+    def metres(point):
+        p = point.Clone()
+        p.Transform(transform)
+        return p.Distance(edge)
+    return metres
+
+
+def trace(rows, incoming, nodes, blocked):
+    seen, todo = set(), list(nodes)
+    while todo:
+        for f in incoming.get(todo.pop(), ()):
+            if f not in seen and f not in blocked:
+                seen.add(f)
+                todo.append(rows[f][0])
+    return seen
+
+
+def identify(db, rows, incoming, lake, gates):
     rule = lake["rule"]
     shape = ogr.CreateGeometryFromJson(json.dumps(lake["geometry"]))
     prepared = shape.CreatePreparedGeometry()
+    metres = shoreline(shape)
     starts = {r[0] for r in rows.values()}
-    mouths, outlets, starts_seen = set(), [], []
+    mouths, outlets, diagnostic, exits = set(), [], [], []
+    blocked = {side for _, side, _ in gates}
+    def point(xy):
+        p = ogr.Geometry(ogr.wkbPoint)
+        p.AddPoint_2D(*xy)
+        return p
     for fid, blob in db.execute("SELECT fid,geom FROM osm_segments WHERE waterway='river'"):
-        u, v, _, _, _, _, _, _, name, _ = rows[fid]
-        check_start = name == rule["outlet"] and u not in incoming
-        if not check_start and v in starts:
+        u, v, _, way, _, _, _, _, name, _ = rows[fid]
+        named = name == rule["outlet"]
+        if not named and v in starts:
             continue
         coords = parts(blob)[0]
-        def inside(xy):
-            point = ogr.Geometry(ogr.wkbPoint)
-            point.AddPoint_2D(*xy)
-            return prepared.Intersects(point)
-        if check_start:
-            starts_seen.append(dict(fid=fid, osm_id=rows[fid][3], xy=coords[0]))
-            if inside(coords[0]):
+        a, b = point(coords[0]), point(coords[-1])
+        inside_a, inside_b = prepared.Intersects(a), prepared.Intersects(b)
+        def candidate(kind, p, xy, inside):
+            gap = metres(p)
+            diagnostic.append(dict(kind=kind, fid=fid, osm_id=way, xy=xy,
+                                   shore_m=round(gap, 3), inside=bool(inside)))
+            return inside or 0 <= gap <= 3
+        if named and u not in incoming:
+            if candidate("start", a, coords[0], inside_a):
                 outlets.append(fid)
-        if v not in starts and inside(coords[-1]) and not inside(coords[0]):
-            mouths.add(v)
-        elif v not in starts and inside(coords[-1]):
-            # A last arm may lie entirely within the polygon. Only allow it
-            # when it has upstream river segments, never a floating stub.
-            if u in incoming:
+        elif named and not inside_b and fid not in blocked:
+            # The mapped centreline can leave the lake mid-way.
+            line = ogr.Geometry(ogr.wkbLineString)
+            for xy in coords:
+                line.AddPoint_2D(*xy)
+            if inside_a or prepared.Intersects(line):
+                candidate("exit", a, coords[0], inside_a)
+                exits.append(fid)
+        if v not in starts:
+            hit = inside_b
+            if name == rule["control"]:
+                hit = candidate("mouth", b, coords[-1], inside_b)
+            if hit and (not inside_a or u in incoming):
                 mouths.add(v)
-    # Require evidence that at least one terminal branch drains the control river.
-    seen, todo = set(), list(mouths)
-    control = False
+    return outlets, mouths, diagnostic, exits
+
+
+def existing_path(rows, incoming, outlet, blocked, control, required):
+    # Verify a directed path with non-decreasing contribution, including the exit.
+    todo, seen = [outlet], set()
     while todo:
-        node = todo.pop()
-        if node in seen:
+        f = todo.pop()
+        if f in seen or f in blocked or rows[f][9] == "cycle_component":
             continue
-        seen.add(node)
-        for f in incoming.get(node, ()):
-            control |= rows[f][8] == rule["control"]
-            todo.append(rows[f][0])
-    return outlets, mouths, control, starts_seen
+        seen.add(f)
+        if rows[f][8] == control and (required is None or f == required):
+            return f
+        for parent in incoming.get(rows[f][0], ()):
+            if rows[parent][5] <= rows[f][5] and rows[parent][6] <= rows[f][6]+1e-6:
+                todo.append(parent)
+    return None
 
 
 def transfer(rows, incoming, gates, outlet, mouths, previous=None):
@@ -98,55 +157,67 @@ def transfer(rows, incoming, gates, outlet, mouths, previous=None):
     return metric, raw, final, flags
 
 
+def write_edits(db, rows, f, metric, raw, final, flags):
+    edits = [(metric[i]/1000, raw[i], final[i], final[i]-raw[i], flags[i], i)
+             for i,r in rows.items() if abs(metric[i]-1000*r[6])>.001 or final[i]!=r[5]]
+    db.executemany("""UPDATE osm_segments SET upstream_unique_km=?,raw_index=?,river_index=?,
+                       index_raised=?,rank_status=? WHERE fid=?""", edits)
+    db.execute("UPDATE osm_segments SET headwater_hint=NULL WHERE fid=?", (f,))
+    return len(edits)
+
+
 def apply(path, lake, report, *, redirects=None, verified=None):
     if lake.get("error"):
         rule = lake["rule"]
         return dict(lake=rule["name"], outlet=rule["outlet"], status="review", reason=lake["error"])
-    rows, incoming = channels.graph(path)
+    rows, incoming = channels.graph(path, basin=lake["rule"].get("basin"))
     rule = lake["rule"]
     with closing(sqlite3.connect(path)) as db:
-        outlets, mouths, control, starts_seen = identify(db, rows, incoming, lake)
-        result = dict(lake=rule["name"], outlet=rule["outlet"], candidates=len(outlets),
-                      mouths=len(mouths), control=control, status="review", starts=starts_seen)
-        if len(outlets) != 1 or not control:
-            result["reason"] = "Неоднозначный исток" if len(outlets) != 1 else "Не подтверждён приток"
-            return result
-        f = outlets[0]
         gates = [(g["parent"], g["side"], g["reason"]) for g in report["gates"]]
+        blocked = {side for _, side, _ in gates}
+        outlets, mouths, diagnostic, exits = identify(db, rows, incoming, lake, gates)
+        result = dict(lake=rule["name"], outlet=rule["outlet"], candidates=len(outlets),
+                      mouths=len(mouths), control=False, status="review", starts=diagnostic,
+                      exits=exits, repair_pct=lake.get("repair_pct", 0))
         dependency = rule.get("requires")
+        required = (verified or {}).get(dependency)
+        if dependency and required is None:
+            return dict(result, reason="Не подтверждено предыдущее озеро")
         if dependency:
-            # Follow actual downstream edges from the verified outlet, respecting fork gates.
-            upstream = (verified or {}).get(dependency)
-            if upstream is None or rows[upstream][8] != rule["control"]:
-                return dict(result, reason="Не подтверждено предыдущее озеро")
-            forward = {}
-            for _, u, v, _ in countergraph(rows, gates):
-                forward.setdefault(u, []).append(v)
-            todo, seen = [rows[upstream][1]], set()
-            while todo:
-                node = todo.pop()
-                if node not in seen:
-                    seen.add(node)
-                    todo.extend(forward.get(node, ()))
-            if not mouths.intersection(seen):
-                return dict(result, reason="Нет непрерывной связи между озёрами")
-            result["upstream_fid"] = upstream
+            result["upstream_fid"] = required
+        if exits:
+            if len(exits) != 1 or outlets:
+                return dict(result, reason="Несколько возможных выходов из озера")
+            f = exits[0]
+            parent = existing_path(rows, incoming, f, blocked, rule["control"], required)
+            if parent is None:
+                return dict(result, reason="Нет подтверждённого пути или падает ранг")
+            if verified is not None:
+                verified[rule["wikidata"]] = f
+            return dict(result, status="connected", control=True, control_fid=parent,
+                        fid=f, osm_id=rows[f][3], before=rows[f][5], after=rows[f][5],
+                        before_km=rows[f][6], after_km=rows[f][6], changed=0, rank_changes=0)
+        upstream = trace(rows, incoming, mouths, blocked)
+        result["control"] = any(rows[i][8] == rule["control"] for i in upstream)
+        if dependency and required not in upstream:
+            return dict(result, reason="Нет непрерывной связи между озёрами")
+        if len(outlets) != 1 or not result["control"]:
+            if not outlets:
+                return dict(result, reason="Исток у берега не найден")
+            return dict(result, reason="Неоднозначный исток" if len(outlets)>1 else "Не подтверждён приток")
+        f = outlets[0]
         metric, raw, final, flags = transfer(rows, incoming, gates, f, mouths, redirects)
         if metric[f] <= rows[f][6]*1000 + .001:
             raise ValueError("Нет подтверждённого вклада озера")
-        edits = [(metric[i]/1000, raw[i], final[i], final[i]-raw[i], flags[i], i)
-                 for i,r in rows.items() if abs(metric[i]-1000*r[6])>.001 or final[i]!=r[5]]
         with db:
-            db.executemany("""UPDATE osm_segments SET upstream_unique_km=?,raw_index=?,river_index=?,
-                           index_raised=?,rank_status=? WHERE fid=?""", edits)
-            db.execute("UPDATE osm_segments SET headwater_hint=NULL WHERE fid=?", (f,))
+            changed = write_edits(db, rows, f, metric, raw, final, flags)
         if redirects is not None:
             redirects.update(dict.fromkeys(mouths, rows[f][0]))
         if verified is not None:
             verified[rule["wikidata"]] = f
         result.update(status="applied", rank_changes=sum(final[i]!=r[5] for i,r in rows.items()), osm_id=rows[f][3], fid=f, before=rows[f][5],
                       after=final[f], before_km=rows[f][6], after_km=metric[f]/1000,
-                      changed=len(edits), inlet_nodes=sorted(mouths))
+                      changed=changed, inlet_nodes=sorted(mouths))
         return result
 
 

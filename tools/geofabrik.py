@@ -224,7 +224,7 @@ def lake_summary(base, rules, stamp):
                     result = dict(item, basin=rule["basin"], version=entry["version"], sha256=entry["sha256"])
         checks.append(result)
         night.say(f"Контроль озера {result}")
-    ok = all(r["status"] == "applied" for r in checks)
+    ok = all(r["status"] in ("applied", "connected") for r in checks)
     summary = dict(osm=night.snapshot(stamp), path=str(base), lakes=checks, status="passed" if ok else "review")
     night.save(base / "lake-results.json", summary)
     night.save(base.parent / "lake-results.json", summary)
@@ -252,7 +252,7 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
                  if r["mode"] == "pilot" and r["basin"] in keys]
         static = night.basin_catalog.static_inputs(night.read(masks.parent / "inputs.json")) if not (
             masks.parent / "source.json").exists() else night.read(masks.parent / "source.json")["static"]
-        code = [Path(__file__), Path(night.__file__), Path(lake_transfer.__file__),
+        code = [Path(__file__), Path(__file__).with_name("continuity.py"), Path(night.__file__), Path(lake_transfer.__file__),
                 Path(night.volga_channels.__file__), night.ROOT / "tools/pilot_volga_forks.py",
                 night.ROOT / "tools/pilot_chapaevka_fork.py", *sorted((night.ROOT / "src/pipeline").glob("*.py"))]
         receipt = dict(**static, sources=sources, osm=night.snapshot(stamp),
@@ -304,7 +304,7 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
     for rule in rules:
         result = next((e.get("lake") for e in entries if e["id"] == str(rule["basin"])), None)
         night.say(f"Контроль озера {result}")
-        if not result or result["status"] != "applied":
+        if not result or result["status"] not in ("applied", "connected"):
             night.stage(base, "failed")
             raise ValueError(f"{rule['name']}: нужна ручная проверка, выпуск не собран. {base}")
     if build:

@@ -15,7 +15,7 @@ BASINS = "river-range-basins.service"
 UNITS = ("river-range-map.service", "river-range-tunnel.service", "river-range-volga-build.service", BASINS, "river-range-preview-jobs.service",
          "river-range-planet-download.service", "river-range-audit.service",
          "river-range-local-rivers.service", "river-range-local-relief.service",
-         "river-range-schedule.service", "river-range-warm.service")
+         "river-range-schedule.service", "river-range-warm.service", "river-range-water-check.service")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 STATS = {}
 SYSTEM_UNITS = ("river-range-planet-west.service", "river-range-russia-streams.service", "river-range-relief.service")
