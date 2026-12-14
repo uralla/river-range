@@ -142,6 +142,11 @@ def transfer(rows, incoming, gates, outlet, mouths, previous=None):
         raise ValueError("Повторное устье в двух озёрах")
     redirects.update(dict.fromkeys(mouths, root))
     links = [(f, u, redirects.get(v, v), length) for f,u,v,length in graph]
+    floor = max(rows[f][5] for n in mouths for f in incoming[n])
+    return recompute(rows, incoming, gates, links, {outlet:floor})
+
+
+def recompute(rows, incoming, gates, links, minimum=None):
     metric, _, _, _, _, flags, _ = channels.calculate(links)
     raw, floor = {}, {}
     for f, r in rows.items():
@@ -150,7 +155,8 @@ def transfer(rows, incoming, gates, outlet, mouths, previous=None):
             raise ValueError(f"Цикл или потеря вклада FID {f}")
         raw[f] = r[4] if metric[f] <= before + .001 else 1 + math.floor(math.log2(max(1, metric[f]/1000)))
         floor[f] = max(raw[f], r[5])
-    floor[outlet] = max(floor[outlet], max(rows[f][5] for n in mouths for f in incoming[n]))
+    for f, rank in (minimum or {}).items():
+        floor[f] = max(floor[f], rank)
     groups, details = channels.classify(rows)
     eligible = {g for g,d in details.items() if d["kind"] in channels.COMPLEX}
     final = channels.ranks(rows, incoming, groups, eligible, floor, gates, set(), allow_growth=True)
@@ -191,7 +197,13 @@ def apply(path, lake, report, *, redirects=None, verified=None):
             f = exits[0]
             parent = existing_path(rows, incoming, f, blocked, rule["control"], required)
             if parent is None:
-                return dict(result, reason="Нет подтверждённого пути или падает ранг")
+                ancestors = trace(rows,incoming,[rows[f][0]],blocked)
+                reached = any(rows[i][8]==rule["control"] and (required is None or required==i)
+                              for i in ancestors)
+                return dict(result, fid=f, osm_id=rows[f][3], before=rows[f][5],
+                            control_reachable=reached, upstream_edges=len(ancestors),
+                            reason="На пути есть цикл или падение ранга либо вклада" if reached
+                            else "Контрольная река не связана с выходом по направлению течения")
             if verified is not None:
                 verified[rule["wikidata"]] = f
             return dict(result, status="connected", control=True, control_fid=parent,

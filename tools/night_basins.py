@@ -182,9 +182,10 @@ def calculate(key, source, mask, parent, python):
         output = stage / "output"
         volga_channels.run(ranked, output, volga=key == VOLGA)
         gpkg = output / "candidate.gpkg"
-        if key == 3080004740:
-            import continuity
-            entry["yenisei"] = continuity.check_new_run(source.parent, output)
+        import continuity
+        precision = continuity.check_new_run(source.parent, output, key)
+        if key == continuity.YEN:
+            entry["yenisei"] = precision
             say(f"Контроль Енисея {entry['yenisei']}")
         lake = source.parent / f"lake-{key}.json"
         if lake.exists():

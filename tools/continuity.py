@@ -3,7 +3,6 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 import json
-import math
 import re
 import tempfile
 import shutil
@@ -14,6 +13,7 @@ import night_basins as night
 import lake_transfer as lake
 from water_geometry import parts, distance
 
+MICRO_M = 1e-6
 YEN = 3080004740
 WAY = "76080932"
 POINT = (88.07917, 63.06270)
@@ -35,7 +35,8 @@ def feature(xy, **fields):
     return dict(type="Feature", geometry=dict(type="Point", coordinates=xy), properties=fields)
 
 
-def scan(path, key, report):
+def scan(path, key, report, plan=None):
+    tiny = []
     rows, incoming = lake.channels.graph(path, basin=key)
     outgoing, by_way = defaultdict(list), defaultdict(list)
     for i, row in rows.items():
@@ -94,6 +95,9 @@ def scan(path, key, report):
                 for b in heads:
                     if a != b:
                         gap = distance(xy(a,1), xy(b,0))
+                        if (gap <= MICRO_M and str(rows[a][3]).isdigit() and
+                                int(rows[a][3]) > 0 and abs(xy(a,1)[0]-xy(b,0)[0]) < 1e-9):
+                            tiny.append((a,b,gap))
                         if gap <= 100:
                             check(a,b,gap)
         # A later snapshot may contain a single unsplit reach through the checkpoint.
@@ -113,102 +117,109 @@ def scan(path, key, report):
                     control.append(feature(POINT, basin=str(key), kind="unsplit", way=WAY,
                                            child=i, before=row[5], after=row[5], gap_m=None,
                                            loss=False, rank_drop=False))
+    if plan is not None:
+        plan.extend(eligible_pairs(rows,incoming,outgoing,tiny,gates))
     return findings, control
 
 
-def position(points, xy):
-    offset, best, nearest = 0, math.inf, None
-    for a,b in zip(points, points[1:]):
-        dx,dy = b[0]-a[0], b[1]-a[1]
-        length = math.hypot(dx,dy)
-        if length == 0:
+def eligible_pairs(rows, incoming, outgoing, tiny, gates):
+    # All matches participate in ambiguity checks, even those without a visible drop.
+    left = Counter(a for a,b,gap in tiny)
+    right = Counter(b for a,b,gap in tiny)
+    accepted = []
+    rejected = []
+    for a,b,gap in tiny:
+        end, start = rows[a][1], rows[b][0]
+        if (left[a] != 1 or right[b] != 1 or len(incoming[end]) != 1 or
+                len(outgoing[start]) != 1 or b in gates or a in gates or
+                any(rows[i][9] == "cycle_component" for i in (a,b))):
+            rejected.append((a,b,gap,"ambiguous"))
             continue
-        t = min(1,max(0,((xy[0]-a[0])*dx+(xy[1]-a[1])*dy)/length**2))
-        error = math.hypot(a[0]+t*dx-xy[0], a[1]+t*dy-xy[1])
-        if error < best:
-            best,nearest = error,offset+t*length
-        offset += length
-    return nearest if best < 1e-8 else None
-
-
-def source_link(base, start, end):
-    # A connector must be supported by the original uncut directed way.
-    ds = ogr.Open(str(base/"waterways.gpkg"))
-    layer = ds.GetLayerByName("waterways")
-    layer.SetSpatialFilterRect(POINT[0]-.01, POINT[1]-.01, POINT[0]+.01, POINT[1]+.01)
-    hits = []
-    for row in layer:
-        if str(row["osm_id"]) != WAY or row["waterway"] != "river":
+        # A sink and a source may also be the open ends of a loop.
+        stack, seen = [rows[b][1]], set()
+        while stack and end not in seen:
+            node = stack.pop()
+            if node not in seen:
+                seen.add(node)
+                stack.extend(rows[i][1] for i in outgoing.get(node, ()))
+        if end in seen:
+            rejected.append((a,b,gap,"cycle"))
             continue
-        geom = row.GetGeometryRef()
-        if ogr.GT_Flatten(geom.GetGeometryType()) != ogr.wkbLineString or not geom.IsSimple():
-            continue
-        offsets = [position(geom.GetPoints(), xy) for xy in (start,end)]
-        if None not in offsets and 0 <= offsets[0] <= offsets[1]:
-            hits.append(offsets[1]-offsets[0])
-    if len(hits) != 1 or hits[0] > .0002:
-        return False
-    mask = night.read(base/"masks"/f"{YEN}.geojson")["features"][0]["geometry"]
-    shape = ogr.CreateGeometryFromJson(json.dumps(mask))
-    if start == end:
-        p = ogr.Geometry(ogr.wkbPoint)
-        p.AddPoint_2D(*start)
-        return shape.Contains(p)
-    link = ogr.Geometry(ogr.wkbLineString)
-    for xy in (start,end):
-        link.AddPoint_2D(*xy)
-    return shape.Contains(link) and not shape.Boundary().Intersects(link)
+        outgoing[end] = [b]
+        accepted.append((a,b,gap))
+    return accepted,rejected
 
 
-def yen_trial(base, run, control, out):
-    if len(control) != 1:
-        return dict(status="review", reason="Стык не найден однозначно", count=len(control))
-    item = control[0]
-    p = item["properties"]
-    result = dict(p, status="review")
-    if p["kind"] != "way_gap" and not (p["loss"] or p["rank_drop"]) and p["after"] >= 10:
-        return dict(result, status="connected")
-    if (p["kind"] != "way_gap" or p["gap_m"] > 5 or p["gate"] or
-            not p["loss"] or p["before"] < 10 or p["name"] != "Енисей"):
-        return dict(result, reason="Требуется проверка узла или развилки")
-    start = (p["from_lon"], p["from_lat"])
-    end = item["geometry"]["coordinates"]
-    if not source_link(base, start, end):
-        return dict(result, reason="Не подтверждено исходной линией или пересечён водораздел")
+def repair_copy(path, key, report, plan, target):
+    """Join graph nodes on a private copy. Keep gates, saved geometry and old rank floors."""
+    pairs, rejected = plan
+    info = dict(candidates=len(pairs)+len(rejected), joined=0, rejected=rejected, links=[])
+    if not pairs:
+        return info
+    rows, incoming = lake.channels.graph(path, basin=key)
+    gates = [(g["parent"],g["side"],g["reason"]) for g in report["gates"]]
+    linked = rows.copy()
+    for a,b,gap in pairs:
+        end = rows[a][1]
+        linked[b] = (end,*rows[b][1:])
+    links = lake.countergraph(linked, gates)
+    try:
+        metric, raw, final, flags = lake.recompute(linked, incoming, gates, links)
+    except ValueError as exc:
+        return dict(info, reason=str(exc), rejected=rejected+[(a,b,g,"review") for a,b,g in pairs])
+    for a,b,gap in pairs:
+        if metric[b]+.001 < metric[a]+rows[b][2] or final[b] < final[a]:
+            raise ValueError(f"Не восстановлен вклад {a} → {b}")
+        info["links"].append(dict(way=rows[b][3],name=rows[b][8],parent=a,child=b,gap_m=gap,
+            before=rows[b][5],corrected=final[b],before_km=rows[b][6],corrected_km=metric[b]/1000))
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        dest = Path(tmp)/"candidate.gpkg"
+        shutil.copyfile(path,dest)
+        with closing(sqlite3.connect(dest)) as db, db:
+            info["changed"] = lake.write_edits(db, rows, pairs[0][1], metric, raw, final, flags)
+            db.executemany("UPDATE osm_segments SET node_from=?,headwater_hint=NULL WHERE fid=?",
+                           [(rows[a][1],b) for a,b,_ in pairs])
+        with closing(sqlite3.connect(dest)) as db:
+            db.execute("ATTACH DATABASE ? AS original",(path.resolve().as_uri()+"?mode=ro",))
+            if db.execute("""SELECT 1 FROM osm_segments x LEFT JOIN original.osm_segments y ON x.fid=y.fid
+                             WHERE x.geom IS NOT y.geom LIMIT 1""").fetchone():
+                raise ValueError("Изменилась геометрия")
+        dest.replace(target)
+    return dict(info, joined=len(pairs), rank_changes=sum(final[i]!=r[5] for i,r in rows.items()))
+
+
+def control_result(control, fixed, after):
+    if len(control)!=1:
+        return dict(status="review",count=len(control))
+    p = control[0]["properties"]
+    link = next((r for r in fixed["links"] if r["child"]==p["child"]),None)
+    current = after[0]["properties"] if len(after)==1 else None
+    if not current or current["kind"]=="way_gap" or current["loss"] or current["rank_drop"] or current["after"]<10:
+        return dict(p,status="review",reason=fixed.get("reason","Стык не подтверждён"))
+    return dict(p,status="applied" if link else "connected", corrected=current["after"],
+                corrected_km=current.get("after_km"))
+
+
+def normalize(path, key, report, target):
+    plan = []
+    issues, control = scan(path,key,report,plan)
+    fixed = repair_copy(path,key,report,plan,target)
+    after, checkpoint = scan(target,key,report) if fixed["joined"] else (issues,control)
+    if key == YEN:
+        fixed["yenisei"] = control_result(control,fixed,checkpoint)
+    return issues,after,fixed,control
+
+
+def check_new_run(base, run, key=YEN):
     path = run/"candidate.gpkg"
-    rows, incoming = lake.channels.graph(path, basin=YEN)
-    a, b = p["parent"], p["child"]
-    if len(incoming[rows[a][1]]) != 1 or any(rows[i][9] == "cycle_component" for i in (a,b)):
-        return dict(result, reason="Сложный стык")
-    gates = [(g["parent"],g["side"],g["reason"]) for g in night.read(run/"comparison.json")["gates"]]
-    metric, raw, ranks, flags = lake.transfer(rows, incoming, gates, b, {rows[a][1]})
-    if ranks[b] < ranks[a] or metric[b] < metric[a] or ranks[b] < p["before"]:
-        raise ValueError("Разрыв сохранился")
-    dest = out/"yenisei.gpkg"
-    shutil.copyfile(path, dest)
-    with closing(sqlite3.connect(dest)) as db, db:
-        changed = lake.write_edits(db, rows, b, metric, raw, ranks, flags)
-        # Persist only the verified topological link, never move the coordinates.
-        db.execute("UPDATE osm_segments SET node_from=? WHERE fid=?", (rows[a][1], b))
-    _, verified = scan(dest, YEN, night.read(run/"comparison.json"))
-    if len(verified) != 1 or any(verified[0]["properties"][k] for k in ("loss","rank_drop")):
-        raise ValueError("Повторная проверка не подтвердила стык")
-    return dict(result, status="applied", corrected=ranks[b], corrected_km=metric[b]/1000,
-                changed=changed, rank_changes=sum(ranks[i]!=r[5] for i,r in rows.items()))
-
-
-def check_new_run(base, run):
-    # This is still a private staging directory, before downstream lake accumulation.
-    path = run/"candidate.gpkg"
-    _, control = scan(path, YEN, night.read(run/"comparison.json"))
-    night.save(run/"yenisei-control.geojson",dict(type="FeatureCollection",features=control))
-    with tempfile.TemporaryDirectory(dir=run) as tmp:
-        folder = Path(tmp)
-        result = yen_trial(base,run,control,folder)
-        if result["status"] == "applied":
-            (folder/"yenisei.gpkg").replace(path)
-    night.save(run/"yenisei.json",result)
-    return result
+    _,_,fixed,control = normalize(path,key,night.read(run/"comparison.json"),path)
+    if fixed["candidates"]:
+        night.save(run/"precision.json",fixed)
+    if key == YEN:
+        night.save(run/"yenisei-control.geojson",dict(type="FeatureCollection",features=control))
+        night.save(run/"yenisei.json",fixed["yenisei"])
+        return fixed["yenisei"]
+    return fixed
 
 
 def audit(base, out):
@@ -216,20 +227,35 @@ def audit(base, out):
     if not ids or len(ids) != len(set(ids)) or YEN not in ids:
         raise ValueError("Неполный план")
     summary = dict(total=len(ids), checked=0, empty=0, issues=Counter(), errors={})
-    points = []
+    points, remaining = [], []
+    changes = {}
+    summary.update(remaining=Counter(),resolved=0,new_issues=0,joined=0, micro_candidates=0, corrected_basins=0)
     for n,key in enumerate([YEN]+[i for i in ids if i!=YEN],1):
         try:
             run = read_run(base,key)
             if run is None:
                 summary["empty"] += 1
                 continue
-            issues, control = scan(run/"candidate.gpkg",key,night.read(run/"comparison.json"))
+            target = out/("yenisei.gpkg" if key==YEN else f"national-{key}.gpkg")
+            issues, after, fixed, control = normalize(run/"candidate.gpkg",key,night.read(run/"comparison.json"),target)
+            if fixed["candidates"]:
+                changes[key] = dict(fixed, version=run.name)
+            summary["micro_candidates"] += fixed["candidates"]
+            summary["joined"] += fixed["joined"]
+            summary["corrected_basins"] += bool(fixed["joined"])
+            summary["remaining"].update(item["properties"]["kind"] for item in after)
+            def ids_of(items):
+                return {(r["properties"]["parent"],r["properties"]["child"]) for r in items}
+            old, new = ids_of(issues), ids_of(after)
+            summary["resolved"] += len(old-new)
+            summary["new_issues"] += len(new-old)
+            remaining.extend(after)
             summary["checked"] += 1
             summary["issues"].update(item["properties"]["kind"] for item in issues)
             points.extend(issues)
             if key == YEN:
                 night.save(out/"yenisei-control.geojson",dict(type="FeatureCollection",features=control))
-                summary["yenisei"] = yen_trial(base,run,control,out)
+                summary["yenisei"] = fixed["yenisei"]
                 night.say("Енисей "+str(summary["yenisei"]))
         except (ValueError, KeyError, OSError, RuntimeError, sqlite3.Error) as exc:
             summary["errors"][key] = str(exc)
@@ -237,5 +263,7 @@ def audit(base, out):
         if n%100 == 0:
             night.say(f"Проверено {n}/{len(ids)}")
     night.save(out/"continuity.geojson",dict(type="FeatureCollection",features=points))
+    night.save(out/"remaining.geojson",dict(type="FeatureCollection",features=remaining))
+    night.save(out/"precision.json",changes)
     night.save(out/"continuity.json",summary)
     return summary

@@ -16,12 +16,23 @@ import night_basins as night
 PBF = Path("/mnt/nod/geofabrik/input/russia-latest.osm.pbf")
 
 
-def lake_shapes(base, rules, pbf, out):
+def lake_shapes(base, rules, pbf, out, prior=None):
     saved = {}
     for key in {r["basin"] for r in rules}:
         for record in night.read(base/f"lake-{key}.json"):
             if record.get("geometry"):
                 saved[record["rule"]["wikidata"]] = record["geometry"]
+    if prior:
+        receipt = night.read(prior/"lake-results.json")
+        if receipt["source"] != base.name or receipt["osm"] != night.read(base/"inputs.json")["osm"]:
+            raise ValueError("Контуры относятся к другому опыту")
+        names = {r["name"]:r["wikidata"] for r in rules}
+        confirmed = {(r["lake"],r["wikidata"]) for r in receipt["lakes"] if "repair_pct" in r}
+        for feature in night.read(prior/"outlines.geojson")["features"]:
+            name = feature["properties"]["name"]
+            q = names.get(name)
+            if q and (name,q) in confirmed:
+                saved.setdefault(q,feature["geometry"])
     missing = [r for r in rules if r["wikidata"] not in saved]
     records = {}
     if missing:
@@ -60,15 +71,16 @@ def lake_shapes(base, rules, pbf, out):
     return records
 
 
-def recheck(base, pbf, out):
+def recheck(base, pbf, out, prior=None):
     inputs = night.read(base/"inputs.json")
     rules = inputs["lake_rules"]
     previous = night.read(base/"lake-results.json")
     if len(rules)!=3 or len(previous["lakes"])!=3 or any(
             row["status"]!="review" for row in previous["lakes"]):
         raise ValueError("Нужен исходный опыт с тремя непроведёнными поправками")
-    shapes = lake_shapes(base,rules,pbf,out)
+    shapes = lake_shapes(base,rules,pbf,out,prior)
     diagnostics, outlines, checks = [], [], []
+    precision = {}
     groups = defaultdict(list)
     for rule in rules:
         record = shapes[rule["wikidata"]]
@@ -87,9 +99,19 @@ def recheck(base, pbf, out):
         shutil.copyfile(source,target)
         if night.sha(target)!=digest:
             raise ValueError("Не совпадает копия")
-        results = lake.batch(target,records,night.read(run/"comparison.json"))
+        report = night.read(run/"comparison.json")
+        before,after,fixed,_ = continuity.normalize(target,key,report,target)
+        precision[key] = dict(fixed, before=len(before),remaining=len(after))
+        for item in after:
+            item["properties"]["stage"] = "before_lake"
+        night.save(out/f"gaps-{key}.geojson",dict(type="FeatureCollection",features=after))
+        results = lake.batch(target,records,report)
         night.save(out/f"lake-transfer-{key}.json", results)
         for result in results:
+            river = result["outlet"]
+            result["gaps_before"] = sum(f["properties"]["name"]==river for f in before)
+            result["gaps_after"] = sum(f["properties"]["name"]==river for f in after)
+            result["joined"] = sum(r["name"]==river for r in fixed["links"])
             for point in result.get("starts",[]):
                 diagnostics.append(continuity.feature(point["xy"],lake=result["lake"],
                      status=result["status"],**{k:v for k,v in point.items() if k!="xy"}))
@@ -97,7 +119,9 @@ def recheck(base, pbf, out):
             checks.append(dict(row,basin=key))
             night.say(f"Контроль озера {row}")
     night.save(out/"shore.geojson",dict(type="FeatureCollection",features=diagnostics))
+    night.save(out/"lake-precision.json",precision)
     summary = dict(source=base.name,osm=inputs["osm"],lakes=checks,
+                   precision={k:{field:v[field] for field in ("before","remaining","joined")} for k,v in precision.items()},
                    status="review" if any(r["status"]=="review" for r in checks) else "passed")
     night.save(out/"lake-results.json",summary)
     return summary
@@ -107,6 +131,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot",default="261207",type=str)
     parser.add_argument("--trial",default="dca734dc216f934a89b0")
+    parser.add_argument("--outlines-from",type=Path)
     parser.add_argument("--pbf",type=Path,default=PBF)
     args = parser.parse_args()
     if not (args.snapshot.isdecimal() and len(args.snapshot)==6 and len(args.trial)==20
@@ -124,7 +149,7 @@ def main():
         night.save(reports/"water-check.json",summary)
         for name, fn, params in [
             ("national",continuity.audit,(night.WORK/"national"/args.snapshot,out)),
-            ("lakes",recheck,(night.WORK/"geofabrik"/args.snapshot/args.trial,args.pbf,out))]:
+            ("lakes",recheck,(night.WORK/"geofabrik"/args.snapshot/args.trial,args.pbf,out,args.outlines_from))]:
             try:
                 summary[name] = fn(*params)
             except Exception as exc:
@@ -134,7 +159,7 @@ def main():
             night.save(reports/"water-check.json",summary)
         national = summary["national"]
         ok = (not national.get("errors") and national.get("yenisei",{}).get("status") in ("applied","connected")
-              and not national.get("issues") and summary["lakes"].get("status")=="passed")
+              and national.get("joined")==national.get("micro_candidates") and not national.get("remaining") and summary["lakes"].get("status")=="passed")
         summary["status"] = "passed" if ok else "review"
         night.save(out/"summary.json",summary)
         night.save(reports/"water-check.json",summary)
