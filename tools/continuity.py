@@ -263,6 +263,8 @@ def audit(base, out):
         if n%100 == 0:
             night.say(f"Проверено {n}/{len(ids)}")
     night.save(out/"continuity.geojson",dict(type="FeatureCollection",features=points))
+    import gap_review
+    summary["gap_causes"] = gap_review.review(base, out, remaining)
     night.save(out/"remaining.geojson",dict(type="FeatureCollection",features=remaining))
     night.save(out/"precision.json",changes)
     night.save(out/"continuity.json",summary)

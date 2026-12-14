@@ -129,11 +129,11 @@ def existing_path(rows, incoming, outlet, blocked, control, required):
     return None
 
 
-def transfer(rows, incoming, gates, outlet, mouths, previous=None):
+def transfer(rows, incoming, gates, outlet, mouths, previous=None, *, partial=False):
     """Collapse verified sink nodes only for accumulation, preserving braid topology."""
     root = rows[outlet][0]
     starts = {r[0] for r in rows.values()}
-    if (root in incoming or not mouths or mouths & starts or
+    if (bool(incoming.get(root)) != partial or not mouths or mouths & starts or
             sum(r[0] == root for r in rows.values()) != 1):
         raise ValueError("Неоднозначная связь с озером")
     graph = countergraph(rows, gates)
@@ -143,7 +143,24 @@ def transfer(rows, incoming, gates, outlet, mouths, previous=None):
     redirects.update(dict.fromkeys(mouths, root))
     links = [(f, u, redirects.get(v, v), length) for f,u,v,length in graph]
     floor = max(rows[f][5] for n in mouths for f in incoming[n])
-    return recompute(rows, incoming, gates, links, {outlet:floor})
+    if partial:
+        floor = max(floor, *(rows[i][5] for i in incoming[root]))
+    computed = recompute(rows, incoming, gates, links, {outlet:floor})
+    # Independently sum unique edges including earlier lake transfers and side gates.
+    parents = {}
+    for i, u, v, length in links:
+        parents.setdefault(v, []).append(i)
+    seen, todo = set(), [root]
+    starts_by_id = {i:u for i,u,_,_ in links}
+    while todo:
+        for i in parents.get(todo.pop(), ()):
+            if i not in seen:
+                seen.add(i)
+                todo.append(starts_by_id[i])
+    expected = math.fsum(rows[i][2] for i in seen | {outlet})
+    if outlet in seen or abs(computed[0][outlet] - expected) > .01:
+        raise ValueError("Цикл или несовпадение уникального вклада озера")
+    return computed
 
 
 def recompute(rows, incoming, gates, links, minimum=None):
@@ -200,15 +217,26 @@ def apply(path, lake, report, *, redirects=None, verified=None):
                 ancestors = trace(rows,incoming,[rows[f][0]],blocked)
                 reached = any(rows[i][8]==rule["control"] and (required is None or required==i)
                               for i in ancestors)
-                return dict(result, fid=f, osm_id=rows[f][3], before=rows[f][5],
-                            control_reachable=reached, upstream_edges=len(ancestors),
-                            reason="На пути есть цикл или падение ранга либо вклада" if reached
-                            else "Контрольная река не связана с выходом по направлению течения")
-            if verified is not None:
-                verified[rule["wikidata"]] = f
-            return dict(result, status="connected", control=True, control_fid=parent,
-                        fid=f, osm_id=rows[f][3], before=rows[f][5], after=rows[f][5],
-                        before_km=rows[f][6], after_km=rows[f][6], changed=0, rank_changes=0)
+                exit_info = next(d for d in diagnostic if d["fid"] == f and d["kind"] == "exit")
+                physical = trace(rows, incoming, [rows[f][0]], set())
+                if (rule["wikidata"] != "Q166162" or rule["outlet"] != "Свирь"
+                        or rule["control"] != "Водла" or reached or len(ancestors) != 1
+                        or ancestors != physical or f in ancestors
+                        or not (exit_info["inside"] or 0 <= exit_info["shore_m"] <= 3)
+                        or any(rows[i][9] != "normal" for i in ancestors | {f})):
+                    return dict(result, fid=f, osm_id=rows[f][3], before=rows[f][5],
+                                control_reachable=reached, upstream_edges=len(ancestors),
+                                reason="На пути есть цикл или падение ранга либо вклада" if reached
+                                else "Контрольная река не связана с выходом по направлению течения")
+                result.update(mode="partial", existing_fid=next(iter(ancestors)),
+                              existing_km=rows[f][6])
+                outlets = [f]
+            else:
+                if verified is not None:
+                    verified[rule["wikidata"]] = f
+                return dict(result, status="connected", control=True, control_fid=parent,
+                            fid=f, osm_id=rows[f][3], before=rows[f][5], after=rows[f][5],
+                            before_km=rows[f][6], after_km=rows[f][6], changed=0, rank_changes=0)
         upstream = trace(rows, incoming, mouths, blocked)
         result["control"] = any(rows[i][8] == rule["control"] for i in upstream)
         if dependency and required not in upstream:
@@ -218,9 +246,10 @@ def apply(path, lake, report, *, redirects=None, verified=None):
                 return dict(result, reason="Исток у берега не найден")
             return dict(result, reason="Неоднозначный исток" if len(outlets)>1 else "Не подтверждён приток")
         f = outlets[0]
-        metric, raw, final, flags = transfer(rows, incoming, gates, f, mouths, redirects)
+        metric, raw, final, flags = transfer(rows, incoming, gates, f, mouths, redirects, partial=bool(exits))
         if metric[f] <= rows[f][6]*1000 + .001:
             raise ValueError("Нет подтверждённого вклада озера")
+        result["added_km"] = metric[f]/1000 - rows[f][6]
         with db:
             changed = write_edits(db, rows, f, metric, raw, final, flags)
         if redirects is not None:

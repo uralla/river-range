@@ -114,6 +114,25 @@ class LakeTest(unittest.TestCase):
         self.assertEqual(result["lake"]["status"],"applied")
         self.assertGreater(result["lake"]["after"],result["lake"]["before"])
 
+    def test_svir_partial_chain(self):
+        path = self.db([(8,5,1,1,"Местная")])
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE osm_segments SET name='Водла' WHERE fid=1")
+            db.execute("UPDATE osm_segments SET name='Свирь', upstream_unique_km=2 WHERE fid=4")
+            db.execute("UPDATE osm_segments SET node_from=10,name='Нева',upstream_unique_km=1 WHERE fid=5")
+        rules = {r["wikidata"]:r for r in json.loads(lake.REFERENCE.read_text())}
+        shape = dict(type="Polygon", coordinates=[[[3,.1],[3.5,.1],[3.5,.9],[3,.9],[3,.1]]])
+        lakes = [dict(rule=rules["Q166162"],geometry=SHAPE), dict(rule=rules["Q15288"],geometry=shape)]
+        first, last = lake.batch(path, lakes, dict(gates=[]))
+        self.assertEqual((first["existing_fid"],first["added_km"],first["after_km"]), (6,25,27))
+        self.assertEqual((last["upstream_fid"],last["after_km"]), (4,28))
+
+    def test_unapproved_partial(self):
+        path = self.db([(8,5,1,1,"Местная")])
+        before = path.read_bytes()
+        self.assertEqual(lake.apply(path,dict(rule=RULE, geometry=SHAPE),dict(gates=[]))["status"],"review")
+        self.assertEqual(before,path.read_bytes())
+
     def test_chain(self):
         path = self.db()
         shape = dict(type="Polygon", coordinates=[[[3,.1],[3.5,.1],[3.5,.9],[3,.9],[3,.1]]])
