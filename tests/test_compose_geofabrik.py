@@ -98,3 +98,41 @@ class Compose(unittest.TestCase):
         process.assert_not_called()
         self.assertTrue((self.root / 'assembled.json').is_file())
         self.assertFalse((self.root / 'candidate.json').exists())
+
+    def test_unrelated_live_catchment_preserved(self):
+        work = self.root.parent
+        live = work / 'releases/production'
+        http = live / 'http'
+        downloads = http / 'downloads' / 'ru-live'
+        downloads.mkdir(parents=True)
+        (work / 'current').symlink_to(live)
+        (downloads / '2.gpkg').write_bytes(b'old ranked data')
+        self.write(http / 'current.json', {
+            'release': 'ru-live', 'basins': [{'id': '1'}, {'id': '2'}],
+            'osm_snapshot': {'timestamp': '2026-12-13T21:20:59Z'}})
+        entries, files, sources, old = selection.live_inputs(work, live, {'1', '3'})
+        self.assertEqual(old, {'1', '2'})
+        self.assertEqual([e['id'] for e in entries], ['2'])
+        self.assertEqual(files['2'].read_bytes(), b'old ranked data')
+        self.assertEqual(sources['2']['timestamp'], '2026-12-13T21:20:59Z')
+        files['2'].unlink()
+        with self.assertRaisesRegex(ValueError, 'покрытие не меняю'):
+            selection.live_inputs(work, live, {'1', '3'})
+
+    def test_switch_blocks_stale_or_smaller_release(self):
+        import runpy
+        m = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'deploy/production/switch-map.py'))
+        work = self.root.parent / 'work'
+        active = work / 'releases/production'
+        (active / 'http').mkdir(parents=True)
+        self.write(active / 'http/current.json', {'release': 'ru-live', 'basins': [{'id': '1'}, {'id': '2'}]})
+        base = work / 'geofabrik/261207/assembled-yyyy'
+        release = 'ru-20261215-050000-000000001'
+        (base / release / 'http').mkdir(parents=True)
+        self.write(base / 'publication.json', {'previous': str(work / 'other'), 'coverage': ['1','2']})
+        with self.assertRaisesRegex(RuntimeError, 'уже сменилась'):
+            m['assembled_target'](work, base, active, release)
+        self.write(base / 'publication.json', {'previous': str(active), 'coverage': ['1','2']})
+        self.write(base / release / 'http/current.json', {'production_update': True, 'basins': [{'id': '1'}]})
+        with self.assertRaisesRegex(RuntimeError, 'уменьшает покрытие'):
+            m['assembled_target'](work, base, active, release)

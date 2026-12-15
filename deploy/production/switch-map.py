@@ -108,9 +108,32 @@ def activate(link, target, release):
     print("Активная карта", release)
 
 
+def assembled_target(work, base, active, release):
+    base = base.absolute()
+    require(base == base.resolve(strict=True) and base.parent.parent == work / "geofabrik"
+            and re.fullmatch(r"[0-9]{6}", base.parent.name)
+            and re.fullmatch(r"assembled-[a-zA-Z0-9_]+", base.name), "Неверный каталог сборки")
+    require(re.fullmatch(r"ru-[0-9]{8}-[0-9]{6}-[0-9]{9}", release), "Неверный номер сборки")
+    transaction = read(base / "publication.json")
+    require(transaction["previous"] == str(active), "Рабочая карта уже сменилась. Соберите обновление заново.")
+    previous = read(active / "http/current.json")
+    expected = ({row["id"] for row in previous["basins"]}
+                if isinstance(previous.get("basins"), list) else
+                {"2080068680"} if active == work / "releases/volga-8rqb1d"
+                and previous["release"] == VOLGA else set())
+    require(expected and set(transaction["coverage"]) == expected, "Не подтверждено прежнее покрытие")
+    target = base / release
+    meta = read(target / "http/current.json")
+    require(meta.get("production_update") is True and not meta.get("survey_preview"),
+            "Контрольный выпуск не публикуется")
+    require(expected <= {row["id"] for row in meta["basins"]}, "Обновление уменьшает покрытие")
+    return prepare(base, release)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("release")
+    parser.add_argument("--assembled", type=Path)
     args = parser.parse_args()
     require(WORK == Path("/mnt/nod/river-range/work"), "Проверьте каталог")
     subprocess.run(["mountpoint","-q","/mnt/nod"], check=True)
@@ -122,10 +145,15 @@ def main():
     with (WORK / ".switch-map.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         active = link.resolve(strict=True)
-        require(active == volga or (active.parent == base and re.fullmatch(r"ru-\d{8}-\d{6}", active.name)),
+        require(active == volga or (active.parent == base and re.fullmatch(r"ru-\d{8}-\d{6}", active.name))
+                or (active.parent.parent.parent == WORK / "geofabrik"
+                    and re.fullmatch(r"assembled-[a-zA-Z0-9_]+", active.parent.name)
+                    and re.fullmatch(r"ru-\d{8}-\d{6}-\d{9}", active.name)),
                 "Неизвестный активный выпуск")
         require(read(volga / "http/current.json")["release"] == VOLGA, "Нет резервной Волги")
-        if args.release == VOLGA:
+        if args.assembled:
+            target = assembled_target(WORK, args.assembled, active, args.release)
+        elif args.release == VOLGA:
             target = volga
         else:
             require(re.fullmatch(r"ru-\d{8}-\d{6}", args.release), "Неверный выпуск")

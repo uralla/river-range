@@ -330,7 +330,7 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
     night.say(f"Результаты: {base}/basins")
 
 
-def compose(root, masks, keys, *, survey_preview=False):
+def compose(root, masks, keys, *, survey_preview=False, update_current=False):
     plan = night.read(masks / "plan.json")
     rules = () if survey_preview else production_rules(masks, plan["ids"], keys)
     selected = compose_geofabrik.verified(root, masks, keys, rules, survey_only=survey_preview)
@@ -345,6 +345,15 @@ def compose(root, masks, keys, *, survey_preview=False):
     sources = {entry["id"]: {"run": folder.name, "version": entry["version"],
                             "timestamp": stamp, "sha256": entry["sha256"]}
                for folder, entry, stamp in selected}
+    entries = [entry for _, entry, _ in selected]
+    inherited = {}
+    if update_current:
+        active = (night.WORK / "current").resolve(strict=True)
+        prior, inherited, prior_sources, previous_ids = compose_geofabrik.live_inputs(
+            night.WORK, active, set(origins))
+        entries.extend(prior)
+        sources.update(prior_sources)
+        night.save(base / "publication.json", {"previous": str(active), "coverage": sorted(previous_ids)})
     dates = sorted({item["timestamp"] for item in sources.values()})
     static = (night.read(masks.parent / "source.json")["static"]
               if (masks.parent / "source.json").exists()
@@ -353,16 +362,22 @@ def compose(root, masks, keys, *, survey_preview=False):
     shutil.copyfile(masks / "plan.json", base / "masks/plan.json")
     night.save(base / "inputs.json", dict(**static, sources=sources,
                                          plan_sha256=night.sha(masks / "plan.json")))
-    night.progress(base, "map_wait", completed=len(selected), total=len(keys), empty=0)
+    night.progress(base, "map_wait", completed=len(entries), total=len(entries), empty=0, failed=[])
     try:
         with night.guard(manager):
             night.stage(base, "map")
-            night.build_map(base, [entry for _, entry, _ in selected], dates[0],
+            night.build_map(base, entries, dates[0], inherited=inherited,
                             origins=origins, extra_meta={"basin_sources": sources,
+                                                        "production_update": update_current,
                                                         "osm_snapshot_range": [dates[0], dates[-1]],
                                                         "survey_preview": survey_preview})
         night.stage(base, "ready")
-        night.save(root / "assembled.json", night.read(base / "candidate.json"))
+        result = night.read(base / "candidate.json")
+        if update_current:
+            night.run(sys.executable, night.ROOT / "deploy/production/switch-map.py",
+                      result["release"], "--assembled", base)
+        else:
+            night.save(root / "assembled.json", result)
     except Exception:
         night.stage(base, "failed")
         raise
@@ -380,7 +395,10 @@ def main():
     group.add_argument("--all", action="store_true")
     group.add_argument("--compose", nargs="+", type=int, metavar="ID", help="Собрать карту из готовых бассейнов")
     parser.add_argument("--survey-preview", action="store_true", help="Предпросмотр проверенных результатов --survey")
+    parser.add_argument("--update-current", action="store_true", help="Обновить рабочую карту, сохранив остальные бассейны")
     args = parser.parse_args()
+    if args.update_current and (not args.compose or args.survey_preview):
+        parser.error("--update-current требует --compose без --survey-preview")
     if args.survey_preview and not args.compose:
         parser.error("--survey-preview требует --compose")
     gdal.UseExceptions()
@@ -403,7 +421,7 @@ def main():
         if args.compose:
             if args.index or args.rank_only:
                 parser.error("--compose не использует --index и --rank-only")
-            compose(root, masks, args.compose, survey_preview=args.survey_preview)
+            compose(root, masks, args.compose, survey_preview=args.survey_preview, update_current=args.update_current)
             return
         planet = night.WORK / "planet-west" / args.snapshot / f"planet-{args.snapshot}.osm.pbf"
         if args.index:

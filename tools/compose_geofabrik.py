@@ -76,3 +76,46 @@ def verified(root, masks, keys, rules=(), *, survey_only=False):
     if missing:
         raise ValueError(f'Нет готового результата для бассейнов: {missing}. Сначала запустите --basin для каждого.')
     return selected
+
+
+def live_inputs(work, active, replacement_ids):
+    """Retain every unchanged catchment from the actual live release."""
+    pointer = work / 'current'
+    if (not pointer.is_symlink() or pointer.resolve(strict=True) != active
+            or not active.is_relative_to(work.resolve(strict=True))):
+        raise ValueError('Не найден действующий выпуск в work/current')
+    http = active / 'http'
+    meta = read(http / 'current.json')
+    release = meta['release']
+    if not re.fullmatch(r'[a-z0-9-]+', release):
+        raise ValueError('Неверный ID действующего выпуска')
+    if not isinstance(meta.get('basins'), list):
+        if (active == work / 'releases/volga-8rqb1d' and release == 'volga-channels'
+                and '2080068680' in replacement_ids):
+            return [], {}, {}, {'2080068680'}
+        raise ValueError('У рабочей карты нет каталога бассейнов; замена могла бы убрать покрытие')
+    previous_ids = set()
+    entries, files, sources = [], {}, {}
+    for row in meta['basins']:
+        key = row.get('id', '')
+        if not isinstance(key, str) or not re.fullmatch(r'[0-9]+', key) or key in previous_ids:
+            raise ValueError('Повреждён список бассейнов рабочей карты')
+        previous_ids.add(key)
+        if key in replacement_ids:
+            continue
+        gpkg = http / 'downloads' / release / (key + '.gpkg')
+        if not gpkg.is_file() or gpkg.is_symlink() or not gpkg.resolve().is_relative_to(active):
+            raise ValueError(f'Нет опубликованного GeoPackage бассейна {key}; покрытие не меняю')
+        provenance = meta.get('basin_sources', {}).get(key, {})
+        digest = sha(gpkg)
+        if provenance.get('sha256', digest) != digest:
+            raise ValueError(f'Изменилась контрольная сумма действующего GeoPackage {key}')
+        stamp = provenance.get('timestamp') or meta.get('osm_snapshot', {}).get('timestamp')
+        if not stamp or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', stamp):
+            raise ValueError(f'Дата исходных данных бассейна {key} не подтверждена')
+        entries.append(dict(row, sha256=digest))
+        sources[key] = dict(provenance, timestamp=stamp, sha256=digest)
+        files[key] = gpkg
+    if not previous_ids:
+        raise ValueError('Каталог действующей карты пуст')
+    return entries, files, sources, previous_ids

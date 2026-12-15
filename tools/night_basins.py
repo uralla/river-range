@@ -358,12 +358,13 @@ def combine(files, dest, tick=None):
         db.commit()
 
 
-def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None):
+def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None, inherited=None):
     def result_folder(entry):
         source_base = origins[entry["id"]] if origins is not None else base
         return source_base / "basins" / entry["id"] / entry["version"]
+    inherited = inherited or {}
     for entry in entries:
-        if str(entry["id"]) == "3080004740":
+        if str(entry["id"]) == "3080004740" and entry["id"] not in inherited:
             import continuity
             folder = result_folder(entry)
             _, control = continuity.scan(folder/"candidate.gpkg", continuity.YEN, read(folder/"comparison.json"))
@@ -373,6 +374,8 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None)
                     check["kind"] == "way_gap" or check["after"] < 10):
                 raise ValueError("Енисей: проверьте стык OSM 76080932 перед сборкой карты")
     release = "ru-" + time.strftime("%Y%m%d-%H%M%S")
+    if inherited or (extra_meta and extra_meta.get("production_update")):
+        release += f"-{time.time_ns() % 1000000000:09d}"
     dest = base / release
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         stage = Path(tmp)
@@ -386,7 +389,7 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None)
             save(base / "progress.json",state)
         tick("copying",0)
         for e in entries:
-            source = result_folder(e) / "candidate.gpkg"
+            source = inherited.get(e["id"]) or result_folder(e) / "candidate.gpkg"
             target = downloads / (e["id"] + ".gpkg")
             shutil.copyfile(source, target)
             if sha(target) != e["sha256"]:
