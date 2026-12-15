@@ -17,11 +17,13 @@ else
     if [[ ${1:-} == --geofabrik ]]; then shift; fi
     [[ -f /mnt/nod/geofabrik/enabled ]] || { echo "Сначала включите общий кэш Geofabrik"; exit 1; }
     case " $* " in
-        *" --basin "*|*" --basin="*|*" --all "*|*" --lakes "*|*" --survey "*) ;;
+        *" --compose "*|*" --basin "*|*" --basin="*|*" --all "*|*" --lakes "*|*" --survey "*) ;;
         *) set -- --all "$@" ;;
     esac
 fi
-systemd-run --user --collect --unit="$unit" --working-directory="$repo" \
+wait_args=()
+if [[ ${RR_WAIT:-0} == 1 ]]; then wait_args+=(--wait); fi
+systemd-run --user --collect "${wait_args[@]}" --unit="$unit" --working-directory="$repo" \
     -p Nice=12 -p IOSchedulingClass=idle -p UMask=0077 \
     /usr/bin/python3 -u "$repo/tools/$script" "$@"
 echo "Журнал: journalctl --user -fu ${unit}.service -o cat"

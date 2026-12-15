@@ -409,8 +409,18 @@ async function start() {
       const time = document.createElement("time");
       time.dateTime = date;
       time.textContent = date.split("-").reverse().join(".");
-      if (national) version.replaceChildren(time);
-      else version.replaceChildren("Версия данных OSM: ", time);
+      const range = current.osm_snapshot_range;
+      const endDate = Array.isArray(range) ? String(range[1] || "").slice(0, 10) : "";
+      const parts = [time];
+      if (endDate !== date && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(endDate)) {
+        const end = document.createElement("time");
+        end.dateTime = endDate;
+        end.textContent = endDate.split("-").reverse().join(".");
+        parts.push(" – ", end);
+      }
+      if (current.survey_preview) parts.push(" · контрольный выпуск");
+      if (national) version.replaceChildren(...parts);
+      else version.replaceChildren("Версия данных OSM: ", ...parts);
     } else {
       version.textContent = "Версия данных OSM: дата не подтверждена";
     }

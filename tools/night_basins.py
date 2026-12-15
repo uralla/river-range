@@ -358,11 +358,14 @@ def combine(files, dest, tick=None):
         db.commit()
 
 
-def build_map(base, entries, stamp, work=WORK):
+def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None):
+    def result_folder(entry):
+        source_base = origins[entry["id"]] if origins is not None else base
+        return source_base / "basins" / entry["id"] / entry["version"]
     for entry in entries:
         if str(entry["id"]) == "3080004740":
             import continuity
-            folder = base / "basins" / str(entry["id"]) / entry["version"]
+            folder = result_folder(entry)
             _, control = continuity.scan(folder/"candidate.gpkg", continuity.YEN, read(folder/"comparison.json"))
             save(base/"yenisei-control.geojson",dict(type="FeatureCollection",features=control))
             check = control[0]["properties"] if len(control) == 1 else None
@@ -383,7 +386,7 @@ def build_map(base, entries, stamp, work=WORK):
             save(base / "progress.json",state)
         tick("copying",0)
         for e in entries:
-            source = base / "basins" / e["id"] / e["version"] / "candidate.gpkg"
+            source = result_folder(e) / "candidate.gpkg"
             target = downloads / (e["id"] + ".gpkg")
             shutil.copyfile(source, target)
             if sha(target) != e["sha256"]:
@@ -421,6 +424,8 @@ def build_map(base, entries, stamp, work=WORK):
                     hasRelief=(http / "relief-tiles.json").is_file())
         if (base / "inputs.json").is_file() and "sources" in read(base / "inputs.json"):
             meta["osm_provider"] = "Geofabrik"
+        if extra_meta:
+            meta.update(extra_meta)
         basin_catalog.publish(work, base, manifest, meta)
         save(manifest, meta)
         save(http / "current.json", meta)

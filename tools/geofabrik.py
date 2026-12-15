@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 from osgeo import ogr, gdal
 import night_basins as night
 import lake_transfer
+import compose_geofabrik
 
 CACHE = Path("/mnt/nod/geofabrik")
 INDEX = "https://download.geofabrik.de/index-v1.json"
@@ -329,6 +330,44 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
     night.say(f"Результаты: {base}/basins")
 
 
+def compose(root, masks, keys, *, survey_preview=False):
+    plan = night.read(masks / "plan.json")
+    rules = () if survey_preview else production_rules(masks, plan["ids"], keys)
+    selected = compose_geofabrik.verified(root, masks, keys, rules, survey_only=survey_preview)
+    cfg = night.ROOT.parent / "backend-config.json"
+    if not cfg.is_file():
+        cfg = night.WORK / "national" / root.name / "guard.json"
+    manager = night.Manager(cfg)
+    if manager.root != night.ROOT.parent:
+        raise ValueError("Проверьте окружение River Range")
+    base = Path(tempfile.mkdtemp(prefix="assembled-", dir=root))
+    origins = {entry["id"]: folder for folder, entry, _ in selected}
+    sources = {entry["id"]: {"run": folder.name, "version": entry["version"],
+                            "timestamp": stamp, "sha256": entry["sha256"]}
+               for folder, entry, stamp in selected}
+    dates = sorted({item["timestamp"] for item in sources.values()})
+    static = (night.read(masks.parent / "source.json")["static"]
+              if (masks.parent / "source.json").exists()
+              else night.basin_catalog.static_inputs(night.read(masks.parent / "inputs.json")))
+    (base / "masks").mkdir()
+    shutil.copyfile(masks / "plan.json", base / "masks/plan.json")
+    night.save(base / "inputs.json", dict(**static, sources=sources,
+                                         plan_sha256=night.sha(masks / "plan.json")))
+    night.progress(base, "map_wait", completed=len(selected), total=len(keys), empty=0)
+    try:
+        with night.guard(manager):
+            night.stage(base, "map")
+            night.build_map(base, [entry for _, entry, _ in selected], dates[0],
+                            origins=origins, extra_meta={"basin_sources": sources,
+                                                        "osm_snapshot_range": [dates[0], dates[-1]],
+                                                        "survey_preview": survey_preview})
+        night.stage(base, "ready")
+        night.save(root / "assembled.json", night.read(base / "candidate.json"))
+    except Exception:
+        night.stage(base, "failed")
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", default="261207", type=lambda s: s if len(s)==6 and s.isdigit() else parser.error("YYMMDD"))
@@ -339,7 +378,11 @@ def main():
     group.add_argument("--survey", action="store_true")
     group.add_argument("--lakes", action="store_true")
     group.add_argument("--all", action="store_true")
+    group.add_argument("--compose", nargs="+", type=int, metavar="ID", help="Собрать карту из готовых бассейнов")
+    parser.add_argument("--survey-preview", action="store_true", help="Предпросмотр проверенных результатов --survey")
     args = parser.parse_args()
+    if args.survey_preview and not args.compose:
+        parser.error("--survey-preview требует --compose")
     gdal.UseExceptions()
     ogr.UseExceptions()
     base = night.WORK / "national" / args.snapshot
@@ -357,6 +400,11 @@ def main():
     root.mkdir(exist_ok=True, parents=True)
     with (root / "job.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.compose:
+            if args.index or args.rank_only:
+                parser.error("--compose не использует --index и --rank-only")
+            compose(root, masks, args.compose, survey_preview=args.survey_preview)
+            return
         planet = night.WORK / "planet-west" / args.snapshot / f"planet-{args.snapshot}.osm.pbf"
         if args.index:
             index = night.read(args.index)
