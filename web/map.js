@@ -571,7 +571,18 @@ async function start() {
       placeData.then(data => addPlaces(data, beforeLabels, params))
         .catch(error => console.warn("Слой ориентиров недоступен", error));
     }
-    if (!national || current.hasRelief) void addRelief(ids[0]);
+    let belowWater = ids[0];
+    if (current.waterbody_count && belowWater) {
+      const source = "connected-waterbodies";
+      map.addSource(source, {type:"geojson",
+        data:absolute(`river-tiles/${current.release}/waterbodies.geojson`)});
+      map.addLayer({id:source + "-fill", type:"fill", source,
+        paint:{"fill-color":"#86bfd1","fill-opacity":0.55}}, belowWater);
+      map.addLayer({id:source + "-shore", type:"line", source,
+        paint:{"line-color":"#4d899d","line-opacity":0.78,"line-width":0.9}}, belowWater);
+      belowWater = source + "-fill";
+    }
+    if (!national || current.hasRelief) void addRelief(belowWater);
     const selectBasins = $("basins");
     const options = Object.fromEntries([...selectBasins.options].map(option => [option.value, option]));
     options.macro.disabled = !context && !current.macroBasins?.length;
@@ -584,8 +595,8 @@ async function start() {
       selectBasins.value = options[mode] && !options[mode].disabled ? mode : "none";
       const chosen = selectBasins.value;
       if (chosen !== "none") {
-        if (context) addContextBasin(chosen, ids[0], context);
-        else if (basinOverlay) addBasinOverlay(basinOverlay, chosen, ids[0]);
+        if (context) addContextBasin(chosen, belowWater, context);
+        else if (basinOverlay) addBasinOverlay(basinOverlay, chosen, belowWater);
       }
       for (const id of ids) map.setPaintProperty(id, "line-color",
         chosen === "macro" && !context && current.macroBasins?.length ? macroTone : riverTone);

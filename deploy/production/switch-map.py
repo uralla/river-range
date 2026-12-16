@@ -53,6 +53,9 @@ def prepare(base, release):
         require((http / name).is_file(), name)
     require((http / read(http / "qa-context.json")["release"]).is_dir(), "Контекст")
     require((http / "relief-tiles" / read(http / "relief-tiles.json")["release"]).is_dir(), "Рельеф")
+    if meta.get("waterbody_count"):
+        require(len(read(folder / "waterbodies.geojson")["features"]) == meta["waterbody_count"],
+                "Слой водоёмов не соответствует манифесту")
     if meta.get("subbasinCatalog"):
         require(read(folder / "subbasins.json"), "Справочник")
     require(any(p.stat().st_size for p in (folder / "5").glob("*/*.mvt")), "Обзор z5")

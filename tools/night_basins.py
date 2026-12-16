@@ -429,6 +429,11 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
             meta["osm_provider"] = "Geofabrik"
         if extra_meta:
             meta.update(extra_meta)
+        from publish_waterbodies import collect
+        waterbodies = collect(base, entries, origins, inherited, live, meta.get("basin_sources", {}))
+        if waterbodies:
+            save(manifest.with_name("waterbodies.geojson"), dict(type="FeatureCollection", features=waterbodies))
+            meta["waterbody_count"] = len(waterbodies)
         basin_catalog.publish(work, base, manifest, meta)
         save(manifest, meta)
         save(http / "current.json", meta)

@@ -1,5 +1,6 @@
 """Check coverage and build independent Geofabrik basins or an unpublished national map."""
 import argparse
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -241,7 +242,7 @@ def lake_summary(base, rules, stamp):
     return ok
 
 
-def trial(root, masks, report, keys, *, build=False, batch=None):
+def trial(root, masks, report, keys, *, build=False, batch=None, osm_not_before=None):
     # Independent work tree and no publication. Reuse the national job's lock policy.
     cfg = night.ROOT.parent / "backend-config.json"
     if not cfg.is_file():
@@ -257,6 +258,9 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
         tmp = Path(folder)
         sources = acquire(report, keys, masks, tmp)
         stamp = next(iter(sources.values()))["timestamp"]
+        if osm_not_before is not None and parse_osm_time(stamp) < osm_not_before:
+            raise ValueError(f"Дамп OSM {stamp} старше требуемой даты {osm_not_before.isoformat()}")
+        night.say(f"Данные OSM: {stamp}")
         plan = night.read(masks / "plan.json")
         rules = batch or production_rules(masks, plan["ids"], keys)
         static = night.basin_catalog.static_inputs(night.read(masks.parent / "inputs.json")) if not (
@@ -385,12 +389,20 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False, ra
         raise
 
 
-def run_basin(root, masks, report, key, *, rank_only=False):
+def run_basin(root, masks, report, key, *, rank_only=False, osm_not_before=None):
     keys = [key]
-    ranked_run = trial(root, masks, report, keys)
+    options = {} if osm_not_before is None else {"osm_not_before": osm_not_before}
+    ranked_run = trial(root, masks, report, keys, **options)
     if not rank_only:
         night.say(f"Водосбор {key} проверен. Публикую обновление рабочей карты.")
         compose(root, masks, keys, update_current=True, ranked_run=ranked_run)
+
+
+def parse_osm_time(value):
+    stamp = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    if stamp.strftime("%Y-%m-%dT%H:%M:%SZ") != value:
+        raise ValueError("Ожидается время UTC в формате YYYY-MM-DDTHH:MM:SSZ")
+    return stamp
 
 
 def main():
@@ -406,7 +418,11 @@ def main():
     group.add_argument("--compose", nargs="+", type=int, metavar="ID", help="Собрать карту из готовых бассейнов")
     parser.add_argument("--survey-preview", action="store_true", help="Предпросмотр проверенных результатов --survey")
     parser.add_argument("--update-current", action="store_true", help="Обновить рабочую карту, сохранив остальные бассейны")
+    parser.add_argument("--osm-not-before", type=parse_osm_time, metavar="UTC",
+                        help="Для --basin: остановиться, если источник OSM старше указанного времени UTC")
     args = parser.parse_args()
+    if args.osm_not_before is not None and args.basin is None:
+        parser.error("--osm-not-before требует --basin")
     if args.update_current and (not args.compose or args.survey_preview):
         parser.error("--update-current требует --compose без --survey-preview")
     if args.survey_preview and not args.compose:
@@ -458,7 +474,8 @@ def main():
         if batch:
             trial(root, masks, report, keys, batch=batch)
         elif args.basin is not None:
-            run_basin(root, masks, report, args.basin, rank_only=args.rank_only)
+            run_basin(root, masks, report, args.basin, rank_only=args.rank_only,
+                      osm_not_before=args.osm_not_before)
         elif args.all:
             trial(root, masks, report, keys, build=not args.rank_only)
 
