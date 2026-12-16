@@ -15,7 +15,7 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def verified(root, masks, keys, rules=(), *, survey_only=False):
+def verified(root, masks, keys, rules=(), *, survey_only=False, ranked_run=None):
     plan = read(masks / 'plan.json')
     if not keys or len(set(keys)) != len(keys):
         raise ValueError('Укажите уникальные ID бассейнов')
@@ -26,6 +26,8 @@ def verified(root, masks, keys, rules=(), *, survey_only=False):
     receipts = []
     for path in sorted(root.glob('*/inputs.json')):
         folder = path.parent
+        if ranked_run is not None and folder != ranked_run:
+            continue
         if folder.is_symlink() or not re.fullmatch(r'[a-f0-9]{20}', folder.name):
             continue
         receipt = read(path)

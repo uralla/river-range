@@ -55,6 +55,29 @@ class Compose(unittest.TestCase):
                          [(second, '2'), (newest, '1')])
         self.assertNotEqual(first, newest)
 
+    def test_automatic_publish_uses_exact_checked_run(self):
+        older, _ = self.result('a', 1)
+        self.result('b', 1, stamp='2026-12-14T21:20:59Z')
+        selected = selection.verified(self.root, self.masks, [1], ranked_run=older)
+        self.assertEqual(selected[0][0], older)
+        with self.assertRaisesRegex(ValueError, r'\[2\]'):
+            selection.verified(self.root, self.masks, [2], ranked_run=older)
+
+    def test_basin_publishes_only_after_ranking_succeeds(self):
+        base = self.root / ('a' * 20)
+        report = {}
+        with patch.object(gf, 'trial', return_value=base) as trial, patch.object(gf, 'compose') as compose:
+            gf.run_basin(self.root, self.masks, report, 1)
+            trial.assert_called_once_with(self.root, self.masks, report, [1])
+            compose.assert_called_once_with(self.root, self.masks, [1], update_current=True, ranked_run=base)
+            compose.reset_mock()
+            gf.run_basin(self.root, self.masks, report, 1, rank_only=True)
+            compose.assert_not_called()
+            trial.side_effect = ValueError('control failed')
+            with self.assertRaisesRegex(ValueError, 'control failed'):
+                gf.run_basin(self.root, self.masks, report, 1)
+            compose.assert_not_called()
+
     def test_missing_or_changed_mask_blocks(self):
         self.result('a', 1)
         with self.assertRaisesRegex(ValueError, r'\[2\]'):

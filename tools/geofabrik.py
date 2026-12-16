@@ -328,12 +328,14 @@ def trial(root, masks, report, keys, *, build=False, batch=None):
             night.stage(base, "ready")
         night.save(root / "candidate.json", night.read(base / "candidate.json"))
     night.say(f"Результаты: {base}/basins")
+    return base
 
 
-def compose(root, masks, keys, *, survey_preview=False, update_current=False):
+def compose(root, masks, keys, *, survey_preview=False, update_current=False, ranked_run=None):
     plan = night.read(masks / "plan.json")
     rules = () if survey_preview else production_rules(masks, plan["ids"], keys)
-    selected = compose_geofabrik.verified(root, masks, keys, rules, survey_only=survey_preview)
+    selected = compose_geofabrik.verified(root, masks, keys, rules, survey_only=survey_preview,
+                                        ranked_run=ranked_run)
     cfg = night.ROOT.parent / "backend-config.json"
     if not cfg.is_file():
         cfg = night.WORK / "national" / root.name / "guard.json"
@@ -383,13 +385,21 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False):
         raise
 
 
+def run_basin(root, masks, report, key, *, rank_only=False):
+    keys = [key]
+    ranked_run = trial(root, masks, report, keys)
+    if not rank_only:
+        night.say(f"Водосбор {key} проверен. Публикую обновление рабочей карты.")
+        compose(root, masks, keys, update_current=True, ranked_run=ranked_run)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", default="261207", type=lambda s: s if len(s)==6 and s.isdigit() else parser.error("YYMMDD"))
     parser.add_argument("--index", type=Path)
-    parser.add_argument("--rank-only", action="store_true")
+    parser.add_argument("--rank-only", action="store_true", help="Только расчёт, без сборки и публикации карты")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--basin", type=int)
+    group.add_argument("--basin", type=int, help="Пересчитать бассейн и обновить рабочую карту")
     group.add_argument("--survey", action="store_true")
     group.add_argument("--lakes", action="store_true")
     group.add_argument("--all", action="store_true")
@@ -447,8 +457,10 @@ def main():
         night.say(f"{root} {report['summary']} {sorted(report['files'])}")
         if batch:
             trial(root, masks, report, keys, batch=batch)
-        elif args.basin is not None or args.all:
-            trial(root, masks, report, keys, build=args.all and not args.rank_only)
+        elif args.basin is not None:
+            run_basin(root, masks, report, args.basin, rank_only=args.rank_only)
+        elif args.all:
+            trial(root, masks, report, keys, build=not args.rank_only)
 
 
 if __name__ == "__main__":
