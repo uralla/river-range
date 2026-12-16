@@ -111,6 +111,12 @@ http {{
                 self.assertEqual(get("current.json"),(200,"BYPASS"))
                 self.assertEqual(get("tasks.js")[0],200)
                 self.assertEqual(get("river-tiles/ru-1/subbasins.json")[0],200)
+                water = "river-tiles/ru-20261216-164054-476037156/waterbodies.geojson"
+                self.assertEqual(get(water, False)[0], 401)
+                self.assertEqual(get(water), (200, "MISS"))
+                self.assertEqual(requests[-1], ("/" + water, None, None))
+                self.assertEqual(get(water), (200, "HIT"))
+                self.assertEqual(get("river-tiles/ru-1/other.geojson")[0], 404)
                 for path in ("downloads/ru-20261212-234500/index.gpkg", "downloads/a.gpkg", "data.gpkg", "monitor.json", "index/", ".env"):
                     self.assertEqual(get(path)[0], 404)
                 for _ in range(2):
@@ -127,7 +133,7 @@ http {{
                     if all(get("",False)[0] == 200 for _ in range(10)):
                         break
                     time.sleep(.02)
-                for path in ("", "current.json", "tasks.json", "map.js", file, "river-tiles/ru-1/5/1/2.mvt"):
+                for path in ("", "current.json", "tasks.json", "map.js", file, water, "river-tiles/ru-1/5/1/2.mvt"):
                     self.assertEqual(get(path,False)[0],200,path)
                 for path in ("monitor.json", "index/", "data.gpkg", "downloads/a.gpkg"):
                     self.assertEqual(get(path,False)[0],404)
