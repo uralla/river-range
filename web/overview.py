@@ -70,19 +70,30 @@ def precision(blob):
     return extents
 
 
-def verify(tiles, index=None):
-    paths = sorted(tiles.glob("5/*/*.mvt"))
+def verify(tiles, index=None, *, zoom=5):
+    paths = sorted(tiles.glob(f"{zoom}/*/*.mvt"))
     if not paths:
         if index is not None:
             with sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True) as db:
                 if db.execute(f"SELECT 1 FROM main WHERE {OVERVIEW_FILTER} LIMIT 1").fetchone() is None:
                     return []  # A small area may deliberately have no overview rivers.
-        raise ValueError("Не создано ни одного обзорного тайла, хотя есть крупные реки")
+        raise ValueError(f"Не создано ни одного обзорного тайла z{zoom}, хотя есть крупные реки")
     for path in paths:
         extents = precision(path.read_bytes())
         if not extents or any(n != EXTENT for n in extents):
             raise ValueError(f"{path.relative_to(tiles)}: снижена точность MVT ({extents}); старые тайлы сохранены")
     return paths
+
+
+def build_z6(index, stage):
+    """Build z6 in one GDAL pass with the same main layer as on-demand z6."""
+    subprocess.run(["ogr2ogr", "-q", "-f", "MVT", str(stage), str(index), "main",
+                    "-dsco", "FORMAT=DIRECTORY", "-dsco", "TILE_EXTENSION=mvt",
+                    "-dsco", "COMPRESS=NO", "-dsco", "MINZOOM=6", "-dsco", "MAXZOOM=6",
+                    "-dsco", "SIMPLIFICATION=1", "-dsco", "SIMPLIFICATION_MAX_ZOOM=0",
+                    "-dsco", f"MAX_SIZE={MAX_SIZE}", "-dsco", f"EXTENT={EXTENT}",
+                    "--config", "GDAL_NUM_THREADS", "2"], check=True)
+    return verify(stage, zoom=6)
 
 
 def refresh(run):

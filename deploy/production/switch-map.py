@@ -59,6 +59,8 @@ def prepare(base, release):
     if meta.get("subbasinCatalog"):
         require(read(folder / "subbasins.json"), "Справочник")
     require(any(p.stat().st_size for p in (folder / "5").glob("*/*.mvt")), "Обзор z5")
+    if meta.get("static_maxzoom", 5) >= 6:
+        require(any(p.stat().st_size for p in (folder / "6").glob("*/*.mvt")), "Обзор z6")
     tiles = Tiles(http, run / "index")
     require(release in tiles.release, "Нет индекса")
     require(tiles.get(release, 8, 163, 83)[0], "Нет тайла Волги")

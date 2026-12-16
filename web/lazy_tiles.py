@@ -298,7 +298,7 @@ class Handler(SimpleHTTPRequestHandler):
         if meta is None or not meta.get("minzoom", 5) <= z <= min(meta["maxzoom"], 12) or max(x, y) >= 1 << z:
             return self.send_error(404)
         try:
-            if z <= 5:
+            if z <= meta.get("static_maxzoom", 5):
                 static = Path(self.directory) / "river-tiles" / release / str(z) / str(x) / (str(y) + ".mvt")
                 data, status = (static.read_bytes() if static.is_file() else b""), "STATIC"
             elif head:

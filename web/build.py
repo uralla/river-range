@@ -21,7 +21,7 @@ from osgeo import ogr, osr
 
 from scale_sample import sample
 from isolation import isolated_segments
-from overview import overview_options, verify as verify_overview
+from overview import build_z6, overview_options, verify as verify_overview
 from progressive_rank import EPS, spans, split_line
 
 HERE = Path(__file__).resolve().parent
@@ -356,6 +356,7 @@ def build(args):
         if detail_db:
             verify_overview(tiles, intermediate)
             if national:
+                print("Готовлю обзорные тайлы z2–4 и z6…", flush=True)
                 overview = temp / "national"
                 subprocess.run(["ogr2ogr", "-f", "MVT", str(overview), str(intermediate), "main",
                                 "-where", "river_index >= 10 OR baseline_rank >= 10",
@@ -365,6 +366,10 @@ def build(args):
                 for z in ("2","3","4"):
                     if (overview / z).exists():
                         (overview / z).rename(tiles / z)
+                z6 = temp / "national-z6"
+                count = len(build_z6(intermediate, z6))
+                (z6 / "6").rename(tiles / "6")
+                print(f"Готово z6: {count} тайлов", flush=True)
         elif not any(tiles.glob("*/*/*.mvt")):
             raise ValueError("GDAL не создал ни одного тайла")
         meta = {"release": args.release, "bounds": bounds, "maxzoom": args.maxzoom,
@@ -373,6 +378,8 @@ def build(args):
         if national:
             meta["layers"]["main"] = 2
             meta["minzoom"] = 2
+            if detail_db:
+                meta["static_maxzoom"] = 6
         if clip is not None or national:
             meta["basin_clip"] = True
         if progressive:
@@ -438,7 +445,7 @@ def main():
     parser.add_argument("--bbox", nargs=4, type=float, metavar=("WEST", "SOUTH", "EAST", "NORTH"),
                         help="Отбор линий по WGS84; целые пересекающие линии сохраняются")
     parser.add_argument("--clip-basin", type=Path, help="Обрезать отображение по полигону водосбора, не меняя расчёт")
-    parser.add_argument("--lazy-store", type=Path, help="Сохранить индекс для расчёта деталей, заранее создать только z5")
+    parser.add_argument("--lazy-store", type=Path, help="Сохранить индекс деталей; заранее построить обзор (z5, для общей карты z2–6)")
     parser.add_argument("--preclipped-basins", action="store_true",
                         help="Отдельный новый каталог для независимо рассчитанных водосборов")
     args = parser.parse_args()

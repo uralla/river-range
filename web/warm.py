@@ -1,4 +1,4 @@
-"""Populate the exact renderer cache for both Volga variants, one tile at a time."""
+"""Populate the renderer cache for the active national z6 or Volga previews."""
 import argparse
 import fcntl
 import json
@@ -22,11 +22,11 @@ RELEASES = ("volga-base", "volga-channels")
 INCIDENT = ((8,167,80),(7,85,40),(7,83,39),(7,84,39),(7,82,39),(7,85,39),(6,42,20),(6,41,19))
 
 
-def coordinates(bounds):
+def coordinates(bounds, zooms=range(6,9)):
     west,south,east,north = bounds
     if not (-180 <= west < east <= 180 and -85 <= south < north <= 85):
-        raise ValueError("Неверные границы Волги")
-    for z in range(6,9):
+        raise ValueError("Неверные границы карты")
+    for z in zooms:
         n = 1 << z
         def col(lon):
             return n*(lon+180)/360
@@ -85,13 +85,21 @@ def progress(state, elapsed):
                     if generated>=3 and elapsed>0 and state["state"]=="running" else None)
 
 
-def run(folder, offline=False):
+def run(folder, offline=False, current_z6=False):
     run = folder.resolve(strict=True)
     store = run/"index"
     with (store/"warm.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         tiles = Tiles(run/"http",store)
-        jobs = plan(tiles)
+        if current_z6:
+            release = json.loads((run/"http/current.json").read_text())["release"]
+            meta = tiles.release[release]
+            if meta.get("static_maxzoom", 5) >= 6:
+                print(f"{release}: z6 уже входит в выпуск", flush=True)
+                return
+            jobs = [(release,*p) for p in coordinates(meta["bounds"], (6,))]
+        else:
+            jobs = plan(tiles)
         status = store/"warm.json"
         state = dict(total=len(jobs),done=0,existing=0,state="running",failed=0)
         if not offline:
@@ -107,7 +115,7 @@ def run(folder, offline=False):
             progress(state,time.monotonic()-start)
             save(status,state)
 
-        print("План z6–8",len(jobs),"осталось",len(missing),flush=True)
+        print("План z6" if current_z6 else "План z6–8",len(jobs),"осталось",len(missing),flush=True)
         try:
             for name,z,x,y in missing:
                 path = f"{name}/{z}/{x}/{y}.mvt"
@@ -153,11 +161,13 @@ def stop(*args):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate",type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--candidate",type=Path)
+    mode.add_argument("--current-z6",action="store_true")
     args=parser.parse_args()
     signal.signal(signal.SIGTERM,stop)
     work=Path(__file__).resolve().parents[2]/"work"
     folder=args.candidate or work/"current"
     if args.candidate and not folder.resolve().is_relative_to((work/"processing").resolve()):
         sys.exit("Только неопубликованный кандидат в work/processing")
-    run(folder,offline=bool(args.candidate))
+    run(folder,offline=bool(args.candidate),current_z6=args.current_z6)

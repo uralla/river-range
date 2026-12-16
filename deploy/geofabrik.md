@@ -46,6 +46,15 @@ work/geofabrik/261207/ХЭШ/basins/ID, версия указана в done.json
 При --all собирается отдельный веб-кандидат, указатель work/geofabrik/261207/candidate.json.
 Сам `--all` не переключает рабочую карту. `--basin ID` после успешных проверок
 обновляет рабочую карту в той же службе. Для расчёта без публикации добавьте `--rank-only`.
+Обзорные речные тайлы z2–6 готовы к моменту переключения, z7–12 строятся по запросу.
+До следующего выпуска можно прогреть только z6 действующей карты, без расчёта рангов:
+
+```bash
+systemd-run --user --unit=river-range-warm --collect -p Nice=15 -p IOSchedulingClass=idle \
+  /usr/bin/python3 -u "$PWD/web/warm.py" --current-z6
+journalctl --user -fu river-range-warm.service -o cat
+```
+
 Обычный запуск bash deploy/night-basins.sh --snapshot 261207 теперь эквивалентен
 --geofabrik --all. Резервный --planet указывается первым, автоматического перехода нет.
 
