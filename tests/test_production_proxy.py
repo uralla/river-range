@@ -117,6 +117,10 @@ http {{
                 self.assertEqual(requests[-1], ("/" + water, None, None))
                 self.assertEqual(get(water), (200, "HIT"))
                 self.assertEqual(get("river-tiles/ru-1/other.geojson")[0], 404)
+                for name in ("downloads/ru-20261212-234500/all.gpkg",
+                             "downloads/ru-20261212-234500-123456789/all.gpkg"):
+                    self.assertEqual(get(name, False)[0],401)
+                    self.assertEqual(get(name),(200,"BYPASS"))
                 for path in ("downloads/ru-20261212-234500/index.gpkg", "downloads/a.gpkg", "data.gpkg", "monitor.json", "index/", ".env"):
                     self.assertEqual(get(path)[0], 404)
                 for _ in range(2):

@@ -60,7 +60,8 @@ def routes(cache, location):
         location = location[:index]+public+location[index:]
     elif public not in location:
         raise ValueError("Нестандартный маршрут tasks.json. Изменений нет.")
-    download = r"""    ~^/river-range/(?<rr_basin>downloads/ru-[0-9]+-[0-9]+/[0-9]+\.gpkg)$ /$rr_basin;"""
+    download = r"""    ~^/river-range/(?<rr_basin>downloads/ru-[0-9]+-[0-9]+(?:-[0-9]+)?/(?:[0-9]+|all)\.gpkg)$ /$rr_basin;"""
+    cache = cache.replace(r"downloads/ru-[0-9]+-[0-9]+/[0-9]+\.gpkg", r"downloads/ru-[0-9]+-[0-9]+(?:-[0-9]+)?/(?:[0-9]+|all)\.gpkg")
     if download not in cache:
         if "downloads/" in cache or "rr_basin" in cache:
             raise ValueError("Нестандартное правило скачивания")
@@ -141,7 +142,7 @@ def main():
         meta = json.load(reply)
     if meta.get("basins"):
         release, basin = meta["release"], str(meta["basins"][0]["id"])
-        if not re.fullmatch(r"ru-[0-9]+-[0-9]+",release) or not re.fullmatch("[0-9]+",basin):
+        if not re.fullmatch(r"ru-[0-9]+-[0-9]+(?:-[0-9]+)?",release) or not re.fullmatch("[0-9]+",basin):
             raise ValueError("Неизвестный выпуск")
         download = f"downloads/{release}/{basin}.gpkg"
     paths = (CACHE,LOCATION,PROXY)

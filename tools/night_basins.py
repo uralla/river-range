@@ -22,6 +22,7 @@ from osgeo import ogr, gdal
 import prepare_planet as planet
 import volga_channels
 import basin_catalog
+from export_all import combine, verify_export
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -335,29 +336,6 @@ def stage(base, phase):
     save(base / "progress.json", state)
 
 
-def combine(files, dest, tick=None):
-    """Concatenate for display only. Local graph node numbers must not collide."""
-    shutil.copyfile(files[0], dest)
-    with closing(sqlite3.connect(dest)) as db:
-        fields = [r[1] for r in db.execute("PRAGMA table_info(osm_segments)") if r[1] != "fid"]
-        columns = ",".join(fields)
-        size = "SELECT coalesce(max(max(node_from,node_to)),0) FROM "
-        offset = max(0, db.execute(size + "osm_segments").fetchone()[0])
-        for i,path in enumerate(files[1:],2):
-            db.execute("ATTACH DATABASE ? AS part", (str(path),))
-            values = ",".join(f"CASE WHEN {f}>0 THEN {f}+{offset} ELSE {f} END"
-                              if f in ("node_from","node_to") else f for f in fields)
-            db.execute(f"INSERT INTO osm_segments({columns}) SELECT {values} FROM part.osm_segments")
-            offset += max(0, db.execute(size + "part.osm_segments").fetchone()[0])
-            db.commit()
-            db.execute("DETACH DATABASE part")
-            if tick:
-                tick(i)
-        db.execute("""UPDATE gpkg_contents SET min_x=NULL,max_x=NULL,min_y=NULL,max_y=NULL
-                      WHERE table_name='osm_segments'""")
-        db.commit()
-
-
 def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None, inherited=None):
     def result_folder(entry):
         source_base = origins[entry["id"]] if origins is not None else base
@@ -420,7 +398,8 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
         run(sys.executable, ROOT / "web/build.py", merged, "--layer", "osm_segments",
             "--root", http, "--release", release, "--maxzoom", 12, "--preclipped-basins",
             "--lazy-store", stage / "index", "--progressive-ranks", "--osm-snapshot-timestamp", stamp)
-        merged.unlink()
+        verify_export(merged, catalog)
+        merged.rename(downloads / "all.gpkg")
         manifest = http / "river-tiles" / release / "manifest.json"
         meta = read(manifest)
         meta.update(basins=catalog, minzoom=2, hasContext=(http / "qa-context.json").is_file(),

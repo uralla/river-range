@@ -445,11 +445,30 @@ async function start() {
     for (const basin of sorted) {
       select.add(new Option(basin.name + " · " + basin.id, basin.id, false, basin === chosen));
     }
-    if (chosen && /^[0-9]+$/.test(chosen.id)) {
-      download.href = absolute(`downloads/${release}/${chosen.id}.gpkg`);
-      download.download = chosen.id + ".gpkg";
-      download.removeAttribute("aria-disabled");
-      current.bounds = chosen.bounds;
+    if (chosen) current.bounds = chosen.bounds;
+    if (!chosen || /^[0-9]+$/.test(chosen.id)) {
+      const file = chosen ? chosen.id : "all";
+      const href = absolute(`downloads/${release}/${file}.gpkg`);
+      const label = chosen ? "Скачать GPKG" : "Скачать все бассейны";
+      download.textContent = label;
+      function enable(bytes) {
+        const unit = bytes >= 2**30 ? "ГиБ" : "МиБ";
+        const size = (bytes / (unit === "ГиБ" ? 2**30 : 2**20)).toLocaleString("ru-RU", {maximumFractionDigits:2});
+        download.textContent = label + (bytes > 0 ? " · " + size + " " + unit : "");
+        download.href = href;
+        download.download = chosen ? file + ".gpkg" : release + "-all.gpkg";
+        download.setAttribute("aria-label",download.textContent + (chosen ? " · " + chosen.name : " · GPKG"));
+        download.removeAttribute("aria-disabled");
+      }
+      if (chosen) enable(0);
+      fetch(href, {method:"HEAD", cache:"no-store", signal:AbortSignal.timeout(15000)})
+        .then(response => {
+          const bytes = Number(response.headers.get("Content-Length"));
+          if (!response.ok || !(bytes > 0)) throw new Error("GPKG");
+          enable(bytes);
+        }).catch(() => {
+          if (!chosen) download.textContent = "Общий GPKG пока недоступен";
+        });
     }
     select.onchange = () => {
       if (select.value) params.set("basin", select.value); else params.delete("basin");
