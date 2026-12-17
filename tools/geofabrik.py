@@ -15,6 +15,7 @@ from osgeo import ogr, gdal
 import night_basins as night
 import lake_transfer
 import compose_geofabrik
+import antimeridian
 
 CACHE = Path("/mnt/nod/geofabrik")
 INDEX = "https://download.geofabrik.de/index-v1.json"
@@ -266,7 +267,8 @@ def trial(root, masks, report, keys, *, build=False, batch=None, osm_not_before=
         static = night.basin_catalog.static_inputs(night.read(masks.parent / "inputs.json")) if not (
             masks.parent / "source.json").exists() else night.read(masks.parent / "source.json")["static"]
         code = [Path(__file__), Path(__file__).with_name("continuity.py"), Path(night.__file__), Path(lake_transfer.__file__),
-                Path(night.volga_channels.__file__), night.ROOT / "tools/pilot_volga_forks.py",
+                Path(night.volga_channels.__file__), Path(antimeridian.__file__),
+                night.ROOT / "tools/pilot_volga_forks.py",
                 night.ROOT / "tools/pilot_chapaevka_fork.py", *sorted((night.ROOT / "src/pipeline").glob("*.py"))]
         receipt = dict(**static, sources=sources, osm=night.snapshot(stamp),
                        lake_rules=rules, code={p.name:night.sha(p) for p in code},
@@ -395,6 +397,7 @@ def antimeridian_keys(manifest, planned, masks):
     edge = 179.75
     planned = set(planned)
     keys, inspected, missing = [], [], []
+    sides = set()
     for row in manifest["basins"]:
         w, _, e, _ = row["bounds"]
         if w > -edge and e < edge:
@@ -406,13 +409,17 @@ def antimeridian_keys(manifest, planned, masks):
         shape = polygon(night.read(masks / f"{key}.geojson")["features"][0]["geometry"])
         west, east, _, _ = shape.GetEnvelope()
         inspected.append((key, round(west, 7), round(east, 7)))
-        if west <= -edge and east >= edge:
+        if west <= -179.995 or east >= 179.995:
             keys.append(key)
+            if west <= -179.995:
+                sides.add(-1)
+            if east >= 179.995:
+                sides.add(1)
     night.say(f"Маски у 180° (ID, запад, восток): {inspected}")
     if missing:
         night.say(f"У 180° есть ID действующей карты вне плана: {missing}")
-    if not keys or len(set(keys)) != len(keys):
-        raise ValueError("Не найдена маска одного водосбора по обе стороны 180°; карта не изменена")
+    if sides != {-1, 1} or len(set(keys)) != len(keys):
+        raise ValueError("Нет проверяемых масок с обеих сторон 180°; карта не изменена")
     return keys
 
 
@@ -423,6 +430,21 @@ def run_basin(root, masks, report, key, *, rank_only=False, osm_not_before=None)
     if not rank_only:
         night.say(f"Водосбор {key} проверен. Публикую обновление рабочей карты.")
         compose(root, masks, keys, update_current=True, ranked_run=ranked_run)
+
+
+def run_antimeridian(root, masks, report, keys, *, rank_only=False):
+    ranked_run = trial(root, masks, report, keys)
+    try:
+        stitched, affected_keys, count, review = antimeridian.stage(
+            ranked_run, keys, night.read, night.save, night.sha)
+    except Exception:
+        night.stage(ranked_run, "failed")
+        raise
+    night.say(f"Подтверждённые межбассейновые стыки 180°: {count}; "
+              f"бассейны {affected_keys}; на проверку {review}. "
+              f"Отчёт: {stitched / 'antimeridian.json'}")
+    if not rank_only:
+        compose(root, masks, affected_keys, update_current=True, ranked_run=stitched)
 
 
 def parse_osm_time(value):
@@ -510,15 +532,7 @@ def main():
             run_basin(root, masks, report, args.basin, rank_only=args.rank_only,
                       osm_not_before=args.osm_not_before)
         elif args.antimeridian:
-            ranked_run = trial(root, masks, report, keys)
-            joined = {key: night.read(ranked_run / "basins" / str(key) / "done.json")
-                      .get("antimeridian_river_junctions", 0) for key in keys}
-            night.say(f"Направленные стыки рек на 180° по бассейнам: {joined}")
-            if not any(joined.values()):
-                night.stage(ranked_run, "failed")
-                raise ValueError("Не найдено точных стыков через 180°; рабочая карта не изменена")
-            if not args.rank_only:
-                compose(root, masks, keys, update_current=True, ranked_run=ranked_run)
+            run_antimeridian(root, masks, report, keys, rank_only=args.rank_only)
         elif args.all:
             trial(root, masks, report, keys, build=not args.rank_only)
 

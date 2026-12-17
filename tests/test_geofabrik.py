@@ -40,9 +40,23 @@ class Coverage(unittest.TestCase):
                 feature("test", west, east)["geometry"]["coordinates"] for west,east in ranges])
             (self.root / f"{key}.geojson").write_text(json.dumps(
                 {"features": [{"geometry":shape}]}))
-        self.assertEqual(gf.antimeridian_keys(manifest, [1,2,3,4], self.root), [1])
+        self.assertEqual(gf.antimeridian_keys(manifest, [1,2,3,4], self.root), [1,2,3,4])
+        self.assertEqual(gf.antimeridian_keys(manifest, [2,3], self.root), [2,3])
         with self.assertRaises(ValueError):
-            gf.antimeridian_keys(manifest, [2,3,4], self.root)
+            gf.antimeridian_keys(manifest, [2,4], self.root)
+
+    def test_antimeridian_publishes_only_stitched_basins(self):
+        ranked = self.root / "ranked"
+        stitched = self.root / "stitched"
+        with patch.object(gf, "trial", return_value=ranked), \
+             patch.object(gf.antimeridian, "stage", return_value=(stitched,[2,3],4,0)), \
+             patch.object(gf, "compose") as compose:
+            gf.run_antimeridian(self.root, self.root, {}, [1,2,3])
+            compose.assert_called_once_with(self.root,self.root,[2,3],
+                                            update_current=True,ranked_run=stitched)
+            compose.reset_mock()
+            gf.run_antimeridian(self.root, self.root, {}, [1,2,3], rank_only=True)
+            compose.assert_not_called()
 
     def test_union_no_double_count(self):
         report, gaps = gf.analyze(self.root,[1,2],self.index,100,lambda _:10)
