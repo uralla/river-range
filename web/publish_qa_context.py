@@ -147,7 +147,7 @@ def projection():
     return wgs
 
 
-def add_basins(db, macro, sub):
+def add_basins(db, macro, sub, seam=None):
     for mode, paths in (("macro", [macro]), ("sub", sub)):
         dest = db.CreateLayer(mode, projection(), ogr.wkbMultiPolygon)
         dest.CreateField(ogr.FieldDefn("id", ogr.OFTString))
@@ -183,7 +183,10 @@ def add_basins(db, macro, sub):
         dest.CommitTransaction()
         if not seen:
             raise ValueError(f"Нет границ для слоя {mode}")
-        if mode == "sub":
+        if seam is not None:
+            from seam_context import stitch
+            seam[mode] = stitch(db, dest, mode, seam["links"], shared_edges(dest), color_neighbors)
+        elif mode == "sub":
             color_subbasins(dest)
         print(f"{mode}: {len(seen)} бассейнов", flush=True)
 
@@ -212,7 +215,7 @@ def add_places(db, places):
     return [zoom for zoom, count in counts.items() if count]
 
 
-def publish(root, macro, sub, cache, previews=()):
+def publish(root, macro, sub, cache, previews=(), *, seam=None):
     gdal.UseExceptions()
     ogr.UseExceptions()
     osr.UseExceptions()
@@ -225,7 +228,7 @@ def publish(root, macro, sub, cache, previews=()):
     with (root.parent / (root.name + ".build.lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = json.loads((root / "current.json").read_text())
-        if current.get("audit_kind") != "rank-comparison" or not (root / "assets/maplibre-gl.js").is_file():
+        if (current.get("audit_kind") != "rank-comparison" and not (seam and current.get("basin_clip"))) or not (root / "assets/maplibre-gl.js").is_file():
             raise ValueError("Укажите каталог уже открывающейся карты сверки, не главную карту.")
         with tempfile.TemporaryDirectory(prefix=".qa-context-", dir=root.parent) as tmp:
             stage = Path(tmp)
@@ -233,7 +236,7 @@ def publish(root, macro, sub, cache, previews=()):
             db = ogr.GetDriverByName("GPKG").CreateDataSource(str(data))
             try:
                 print("Подготавливаю границы из обоих расчётов…", flush=True)
-                add_basins(db, macro, sub)
+                add_basins(db, macro, sub, seam)
                 print("Подготавливаю населённые пункты GeoNames…", flush=True)
                 cache.mkdir(parents=True, exist_ok=True)
                 places = load(cache, False, bounds=BOUNDS, countries=("RU", "KZ"))
@@ -243,6 +246,8 @@ def publish(root, macro, sub, cache, previews=()):
             print(f"Ориентиров: {len(places)}. Строю только тайлы границ и городов…", flush=True)
             tiles = stage / "tiles"
             config = {name: {"minzoom": zoom} for name, zoom in LAYERS.items()}
+            if seam:
+                config.update({name+"_border": {"minzoom": z} for name,z in LAYERS.items()})
             config.update({f"p{zoom}": {"minzoom": min(zoom, MAXZOOM)} for zoom in zooms})
             subprocess.run(["ogr2ogr", "-f", "MVT", str(tiles), str(data), *config,
                             "-spat", *map(str, BOUNDS), "-dsco", "FORMAT=DIRECTORY",
@@ -260,7 +265,7 @@ def publish(root, macro, sub, cache, previews=()):
             (tiles / "metadata.json").unlink()  # No local paths in the HTTP output.
             stage_viewer(stage)
             manifest = stage / "qa-context.json"
-            manifest.write_text(json.dumps({"release": release, "maxzoom": MAXZOOM, "placeZooms": zooms,
+            manifest.write_text(json.dumps({"seamBorders": bool(seam), "release": release, "maxzoom": MAXZOOM, "placeZooms": zooms,
                                             "subbasinPalette": SUB_PALETTE, "subbasinOpacity": SUB_OPACITY}) + "\n")
             tiles.rename(versioned)
             # Local previews may already share the old manifest by symlink, so link the new data first.

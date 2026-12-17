@@ -297,17 +297,24 @@ function addContextBasin(mode, before, context) {
     palette.every(c => typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)) &&
     Number.isFinite(context.subbasinOpacity) && context.subbasinOpacity > 0 && context.subbasinOpacity <= 1;
   const colors = contrast ? palette.map(mutedBasinColor) : contextColors;
-  const [id] = basinModeLayers[mode];
+  const [id, border] = basinModeLayers[mode];
+  const stroke = mode === "macro" ? "#527e70" : "#6f7d8b";
   if (map.getLayer(id)) return;
   map.addLayer({id, type:"fill", source:contextSource, "source-layer":mode,
     minzoom:mode === "macro" ? 5 : 6,
     paint:{"fill-color":["match",["get","tone"], ...colors.flatMap((c,i) => [i,c]), "#92b9ad"],
-      "fill-outline-color":mode === "macro" ? "#527e70" : "#6f7d8b",
+      "fill-outline-color":context.seamBorders ?
+        ["case", ["==", ["get","seam"], 1], "rgba(0,0,0,0)", stroke] : stroke,
       "fill-opacity":mode === "macro" ? .40 : (contrast ? Math.min(context.subbasinOpacity, .33) : .34)}}, before);
+  if (context.seamBorders) {
+    map.addLayer({id:border, type:"line", source:contextSource, "source-layer":mode+"_border",
+      minzoom:mode === "macro" ? 5 : 6,
+      paint:{"line-color":stroke, "line-width":1, "line-opacity":mode === "macro" ? .40 : .33}}, before);
+  }
 }
 const basinModeLayers = {
-  macro:["basin-macro-fill"],
-  sub:["basin-sub-fill"]
+  macro:["basin-macro-fill","basin-macro-border"],
+  sub:["basin-sub-fill","basin-sub-border"]
 };
 function swatches(groups) {
   const legend = $("basin-legend");
