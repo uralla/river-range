@@ -25,16 +25,24 @@ class Coverage(unittest.TestCase):
             (self.root / f"{k}.geojson").write_text(json.dumps(dict(features=[feature("test",0,east)])))
         (self.root / "enabled").touch()
 
-    def test_antimeridian_selects_only_two_sided_live_basins(self):
+    def test_antimeridian_uses_mask_when_published_geometry_stops_short(self):
         manifest = {"basins": [
-            {"id":"1","bounds":[-180,64,180,69]},
+            {"id":"1","bounds":[177,64,179.91,69]},
             {"id":"2","bounds":[179,64,180,69]},
             {"id":"3","bounds":[-180,64,-179,69]},
-            {"id":"4","bounds":[-179.99,64,180,69]},
+            {"id":"4","bounds":[-179.99,64,179.99,69]},
+            {"id":"5","bounds":[179,64,180,69]},
         ]}
-        self.assertEqual(gf.antimeridian_keys(manifest, [1,2,3,4]), [1])
+        limits = {1:[(-179.99999,-179),(179,179.99999)],
+                  2:[(179,180)], 3:[(-180,-179)], 4:[(179,180)]}
+        for key, ranges in limits.items():
+            shape = dict(type="MultiPolygon", coordinates=[
+                feature("test", west, east)["geometry"]["coordinates"] for west,east in ranges])
+            (self.root / f"{key}.geojson").write_text(json.dumps(
+                {"features": [{"geometry":shape}]}))
+        self.assertEqual(gf.antimeridian_keys(manifest, [1,2,3,4], self.root), [1])
         with self.assertRaises(ValueError):
-            gf.antimeridian_keys(manifest, [2,3,4])
+            gf.antimeridian_keys(manifest, [2,3,4], self.root)
 
     def test_union_no_double_count(self):
         report, gaps = gf.analyze(self.root,[1,2],self.index,100,lambda _:10)

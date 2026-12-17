@@ -389,12 +389,30 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False, ra
         raise
 
 
-def antimeridian_keys(manifest, planned):
-    """Select only published catchments with river geometry on both seam edges."""
-    keys = [int(row["id"]) for row in manifest["basins"]
-            if row["bounds"][0] == -180 and row["bounds"][2] == 180]
-    if not keys or len(set(keys)) != len(keys) or not set(keys).issubset(planned):
-        raise ValueError("В рабочей карте нет однозначного списка водосборов по обе стороны 180°")
+def antimeridian_keys(manifest, planned, masks):
+    """Shortlist by the live extent, then read the basin mask, not the river extent."""
+    # The band is for discovery only, not for modifying coordinates or snapping nodes.
+    edge = 179.75
+    planned = set(planned)
+    keys, inspected, missing = [], [], []
+    for row in manifest["basins"]:
+        w, _, e, _ = row["bounds"]
+        if w > -edge and e < edge:
+            continue
+        key = int(row["id"])
+        if key not in planned:
+            missing.append(key)
+            continue
+        shape = polygon(night.read(masks / f"{key}.geojson")["features"][0]["geometry"])
+        west, east, _, _ = shape.GetEnvelope()
+        inspected.append((key, round(west, 7), round(east, 7)))
+        if west <= -edge and east >= edge:
+            keys.append(key)
+    night.say(f"Маски у 180° (ID, запад, восток): {inspected}")
+    if missing:
+        night.say(f"У 180° есть ID действующей карты вне плана: {missing}")
+    if not keys or len(set(keys)) != len(keys):
+        raise ValueError("Не найдена маска одного водосбора по обе стороны 180°; карта не изменена")
     return keys
 
 
@@ -460,16 +478,16 @@ def main():
                 parser.error("--compose не использует --index и --rank-only")
             compose(root, masks, args.compose, survey_preview=args.survey_preview, update_current=args.update_current)
             return
+        keys = ids if args.basin is None else [args.basin]
+        if args.antimeridian:
+            keys = antimeridian_keys(night.read(night.WORK / "current/http/current.json"), ids, masks)
+            night.say(f"Водосборы по обе стороны 180°: {keys}")
         planet = night.WORK / "planet-west" / args.snapshot / f"planet-{args.snapshot}.osm.pbf"
         if args.index:
             index = night.read(args.index)
         else:
             with urlopen(INDEX, timeout=90) as response:
                 index = json.load(response)
-        keys = ids if args.basin is None else [args.basin]
-        if args.antimeridian:
-            keys = antimeridian_keys(night.read(night.WORK / "current/http/current.json"), ids)
-            night.say(f"Водосборы по обе стороны 180°: {keys}")
         batch = lake_plan(masks, ids, "survey" if args.survey else "batch") if args.lakes or args.survey else None
         if batch:
             keys = list(dict.fromkeys(r["basin"] for r in batch))
