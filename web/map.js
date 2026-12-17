@@ -105,6 +105,70 @@ const base = new URL(".", location.href);
 const absolute = path => new URL(path, base).href;
 let map, current, popup;
 
+// The menu uses the footprint of each catchment, including holes and islands.
+// Coordinates are unwrapped relative to the camera, including across 180°.
+function basinOrder(entries, camera, shapes) {
+  if (!camera) return entries;
+  const {lng,lat} = camera.getCenter();
+  const bounds = camera.getBounds();
+  const W = bounds.getWest(), E = bounds.getEast(), S = bounds.getSouth(), N = bounds.getNorth();
+  const rad = Math.PI/180, cos = Math.cos(lat*rad);
+  function score(b) {
+    let distance = Infinity, visible = false, centered = false;
+    function ring(points, shift) {
+      let inside = false;
+      let x = points[points.length-2]+shift, y = points[points.length-1];
+      for (let i=0; i<points.length; i+=2) {
+        const u = points[i]+shift, v = points[i+1];
+        const dx = u-x, dy = v-y;
+        if ((y>lat)!==(v>lat) && lng < x+(lat-y)*dx/dy) inside = !inside;
+        if (!visible && Math.max(x,u)>=W && Math.min(x,u)<=E &&
+            Math.max(y,v)>=S && Math.min(y,v)<=N) {
+          // Clip the segment against the viewport, including corner crossings.
+          const left = dx ? (W-x)/dx : -Infinity, right = dx ? (E-x)/dx : Infinity;
+          const low = dy ? (S-y)/dy : -Infinity, high = dy ? (N-y)/dy : Infinity;
+          visible = Math.max(0,Math.min(left,right),Math.min(low,high)) <=
+                    Math.min(1,Math.max(left,right),Math.max(low,high));
+        }
+        const len = dx*dx*cos*cos + dy*dy;
+        const t = len ? Math.max(0,Math.min(1,((lng-x)*dx*cos*cos+(lat-y)*dy)/len)) : 0;
+        const near = y+t*dy;
+        const h = Math.sin((near-lat)*rad/2)**2 +
+          cos*Math.cos(near*rad)*Math.sin((x+t*dx-lng)*rad/2)**2;
+        distance = Math.min(distance,h);
+        x=u; y=v;
+      }
+      return inside;
+    }
+    let polygons = shapes?.[b.id];
+    if (!polygons && b.bounds?.length===4) {
+      const [w,s,e,n] = b.bounds;
+      polygons = [[[w,s,e,s,e,n,w,n]]];
+    }
+    for (const polygon of polygons || []) {
+      const outer = polygon[0];
+      const shift = 360*Math.round((lng-outer[0])/360);
+      let inside = ring(outer,shift);
+      for (let i=1;i<polygon.length;i++) if (ring(polygon[i],shift)) inside=false;
+      if (inside || distance<1e-22) { centered=true; break; }
+    }
+    return {b,group:centered ? 0 : visible ? 1 : 2,distance:centered ? 0 : distance};
+  }
+  return entries.map(score).sort((a,b)=>a.group-b.group || a.distance-b.distance).map(row=>row.b);
+}
+
+function decodeBasinShapes(data, release) {
+  if (data.release!==release || !data.rings) return null;
+  for (const polys of Object.values(data.rings)) for (const poly of polys) for (const ring of poly) {
+    let x=0, y=0;
+    for (let i=0;i<ring.length;i+=2) {
+      x+=ring[i]; y+=ring[i+1];
+      ring[i]=x/100000; ring[i+1]=y/100000;
+    }
+  }
+  return data.rings;
+}
+
 async function json(path) {
   const response = await fetch(absolute(path), {cache: "no-cache"});
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${path}`);
@@ -441,10 +505,33 @@ async function start() {
     $("catchment-control").hidden = false;
     const select = $("catchment");
     const sorted = [...current.basins].sort((a,b) => a.name.localeCompare(b.name, "ru"));
-    phone?.basins(sorted,chosen);
+    let shapes = null;
+    json("basin-overlay.json").then(data => {
+      shapes = decodeBasinShapes(data,release);
+    }).catch(() => {}); // The catalog bounds work offline too.
+    const ordered = () => basinOrder(sorted,map,shapes);
+    phone?.basins(ordered,chosen);
+    const options = new Map();
     for (const basin of sorted) {
-      select.add(new Option(basin.name + " · " + basin.id, basin.id, false, basin === chosen));
+      const option = new Option(basin.name + " · " + basin.id, basin.id, false, basin === chosen);
+      options.set(basin.id,option);
+      select.add(option);
     }
+    const allOption = select.options[0];
+    let lastOrder = "";
+    function reorder() {
+      const list = ordered();
+      const key = list.map(b=>b.id).join(",");
+      if (key===lastOrder) return;
+      lastOrder = key;
+      const previous = select.value;
+      select.replaceChildren(allOption,...list.map(b=>options.get(b.id)));
+      select.value = previous;
+    }
+    select.addEventListener("pointerdown",reorder);
+    select.addEventListener("keydown",event => {
+      if (["Enter"," ","F4","ArrowDown","ArrowUp"].includes(event.key)) reorder();
+    });
     if (chosen) current.bounds = chosen.bounds;
     if (!chosen || /^[0-9]+$/.test(chosen.id)) {
       const file = chosen ? chosen.id : "all";
@@ -918,11 +1005,11 @@ function phoneUI() {
   $("menu-layers").onclick = $("open-layers").onclick = () => open("layers","Слои карты");
   $("phone-fit").onclick = () => { close(); $("reset").click(); };
   $("tasks-open").addEventListener("click",close,true);
-  function basins(entries, chosen) {
+  function basins(ordered, chosen) {
     $("phone-selection").textContent = chosen?.name || "Все бассейны";
     $("open-search").disabled = false;
     const normalize = value => value.toLocaleLowerCase("ru").replaceAll("ё","е").trim();
-    const items = entries.map(b => ({...b, key:normalize(b.name+" "+b.id)}));
+    let items = [];
     function render() {
       const term = normalize(search.value);
       const matches = term ? items.filter(b => b.key.includes(term)) : items;
@@ -964,6 +1051,7 @@ function phoneUI() {
     };
     search.oninput = render;
     $("menu-search").onclick = $("open-search").onclick = () => {
+      items = ordered().map(b => ({...b, key:normalize(b.name+" "+b.id)}));
       search.value = "";
       render();
       open("find","Бассейны");

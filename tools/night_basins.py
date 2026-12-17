@@ -336,7 +336,7 @@ def stage(base, phase):
     save(base / "progress.json", state)
 
 
-def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None, inherited=None):
+def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None, inherited=None, order_masks=None):
     def result_folder(entry):
         source_base = origins[entry["id"]] if origins is not None else base
         return source_base / "basins" / entry["id"] / entry["version"]
@@ -414,6 +414,11 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
             save(manifest.with_name("waterbodies.geojson"), dict(type="FeatureCollection", features=waterbodies))
             meta["waterbody_count"] = len(waterbodies)
         basin_catalog.publish(work, base, manifest, meta)
+        from basin_order import publish as publish_order
+        try:
+            publish_order(http, meta, order_masks or base / "masks")
+        except (OSError, ValueError, RuntimeError, KeyError, AttributeError, IndexError) as exc:
+            say(f"Сортировка по охватам вместо контуров: {exc}")
         save(manifest, meta)
         save(http / "current.json", meta)
         stage.rename(dest)

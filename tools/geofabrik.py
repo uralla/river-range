@@ -372,7 +372,7 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False, ra
     try:
         with night.guard(manager):
             night.stage(base, "map")
-            night.build_map(base, entries, dates[0], inherited=inherited,
+            night.build_map(base, entries, dates[0], inherited=inherited, order_masks=masks,
                             origins=origins, extra_meta={"basin_sources": sources,
                                                         "production_update": update_current,
                                                         "osm_snapshot_range": [dates[0], dates[-1]],
