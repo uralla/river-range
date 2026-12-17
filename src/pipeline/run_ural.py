@@ -4,10 +4,10 @@ import argparse, collections as C, csv, datetime, hashlib, json, math, os
 from pathlib import Path
 from itertools import groupby
 import shutil, sqlite3, sys, time, zipfile
-from water_geometry import parts, distance
+from water_geometry import parts, distance, topology_xy
 from gpkg_io import Writer
 from rank_core import calculate
-VERSION='ural-mac-inzer-v2-scc-rivers-headwaters'
+VERSION='ural-mac-inzer-v2-scc-rivers-headwaters-seam1'
 KINDS=('river','stream','canal','ditch','drain')
 def log(*a):print(time.strftime('%H:%M:%S'),*a,flush=True)
 def save(path,value):
@@ -44,7 +44,7 @@ def count_vertices(source,out):
     db.execute('create table vertices(scope TEXT,x REAL,y REAL,n INTEGER NOT NULL,primary key(scope,x,y)) WITHOUT ROWID')
     count=0
     for f,oid,name,kind,p,cs,basin_id,scope,aware,intermittent,original_start in records(source, include_streams=False):
-        db.executemany('insert into vertices values(?,?,?,1) on conflict(scope,x,y) do update set n=2',((scope,x,y) for x,y in cs));count+=1
+        db.executemany('insert into vertices values(?,?,?,1) on conflict(scope,x,y) do update set n=2',((scope,*topology_xy(p)) for p in cs));count+=1
         if count%5000==0:db.commit();log('Этап 1: частей',count)
     db.commit();db.close();tmp.replace(final)
 def verify_geometry(source,path):
@@ -67,7 +67,7 @@ def split(source,out):
     tmp=out/'segments.partial.gpkg';tmp.unlink(missing_ok=True);w=Writer(tmp)
     input_db=ro(source)
     have_outlets=input_db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stream_outlets'").fetchone() is not None
-    counts=ro(out/'vertices.sqlite');counts.execute('pragma cache_size=-131072');nodes={};total=0;zero=0;streams=0
+    counts=ro(out/'vertices.sqlite');counts.execute('pragma cache_size=-131072');nodes={};seam_sides={};river_seam_ends={};total=0;zero=0;streams=0
     for k,(f,oid,name,kind,p,cs,basin_id,scope,aware,intermittent,original_start) in enumerate(records(source),1):
         if k==1:
             w.layer('osm_segments',FIELDS + ([('basin_id','TEXT')] if aware else []))
@@ -82,19 +82,27 @@ def split(source,out):
             continue
         hint=None
         if kind=='river' and original_start:
-            has_stream = have_outlets and input_db.execute('SELECT 1 FROM stream_outlets WHERE x=? AND y=?',cs[0]).fetchone() is not None
+            has_stream = have_outlets and input_db.execute('SELECT 1 FROM stream_outlets WHERE x=? AND y=?',topology_xy(cs[0])).fetchone() is not None
             hint=2 if has_stream else 1
         start=0
         for j in range(1,len(cs)):
-            if j==len(cs)-1 or counts.execute('select n from vertices where scope=? and x=? and y=?',(scope,*cs[j])).fetchone()[0]>1:
-                seg=cs[start:j+1];u=nodes.setdefault((scope,*seg[0]),len(nodes)+1);v=nodes.setdefault((scope,*seg[-1]),len(nodes)+1)
+            if j==len(cs)-1 or counts.execute('select n from vertices where scope=? and x=? and y=?',(scope,*topology_xy(cs[j]))).fetchone()[0]>1:
+                seg=cs[start:j+1];u=nodes.setdefault((scope,*topology_xy(seg[0])),len(nodes)+1);v=nodes.setdefault((scope,*topology_xy(seg[-1])),len(nodes)+1)
+                for point,node,shift in ((seg[0],u,0),(seg[-1],v,2)):
+                    if abs(point[0])==180.0:
+                        side=1 if point[0]>0 else 2
+                        seam_sides[node]=seam_sides.get(node,0)|side
+                        if kind=='river':river_seam_ends[node]=river_seam_ends.get(node,0)|(side<<shift)
                 length=sum(distance(a,b) for a,b in zip(seg,seg[1:]));zero+=length==0
                 w.put('osm_segments',seg,[f,oid,name,kind,p,start,j,u,v,length,intermittent,hint if start==0 else None]+([basin_id] if aware else []));total+=1;start=j
         if k%5000==0:w.db.commit();log('Этап 2: частей',k,'участков',total)
     w.db.execute('create index segment_source on osm_segments(source_fid,part_no,start_vertex)')
+    # Keep one topology node, but prevent a single print line from spanning the seam.
+    w.db.execute('create table antimeridian_nodes(node_id INTEGER PRIMARY KEY,sides INTEGER NOT NULL)')
+    w.db.executemany('insert into antimeridian_nodes values(?,?)',seam_sides.items())
     w.close();counts.close();input_db.close();del nodes
     log('Проверка обратной сборки записанной геометрии…');n=verify_geometry(source,tmp)
-    save(out/'split-summary.json',{'segments':total,'source_parts':n,'display_only_stream_parts':streams,'zero_length_segments':zero,'written_geometry_reassembly':'exact'})
+    save(out/'split-summary.json',{'segments':total,'source_parts':n,'display_only_stream_parts':streams,'zero_length_segments':zero,'antimeridian_shared_nodes':sum(s==3 for s in seam_sides.values()),'antimeridian_river_junctions':sum((s&9)==9 or (s&6)==6 for s in river_seam_ends.values()),'written_geometry_reassembly':'exact'})
     tmp.replace(final)
 def rank(out):
     final=out/'01-ranked.gpkg'

@@ -96,7 +96,7 @@ def extract(world, dest):
         run("ogr2ogr", "--config", "CPL_TMPDIR", tmp, "-f", "GPKG", "-nln", "waterways",
             "-select", "osm_id,name,waterway,other_tags",
             "-where", "waterway IN ('river','stream','ditch','drain','canal')",
-            "-wrapdateline", "-t_srs", "EPSG:4326", "-explodecollections", "-nlt", "LINESTRING",
+            "-wrapdateline", "-t_srs", "EPSG:4326", "-explodecollections", "-nlt", "GEOMETRY",
             "-lco", "SPATIAL_INDEX=YES", out, world, "lines")
         with closing(sqlite3.connect(out)) as db:
             if not db.execute("SELECT 1 FROM rtree_waterways_geom LIMIT 1").fetchone():
@@ -132,30 +132,32 @@ def clip(source, mask, target):
     counts = defaultdict(int)
     boundary = None
     for row in layer:
-        geom = row.GetGeometryRef()
-        west, east, _, _ = geom.GetEnvelope()
-        if east - west > 180:
-            # Never draw an OSM edge across Eurasia through the wrong hemisphere.
-            raise ValueError(f"Не разделён переход 180° у OSM {row['osm_id']}")
-        if not prepared.Intersects(geom):
-            continue
-        if prepared.Contains(geom):
-            result = geom
-        else:
-            counts["boundary_candidates"] += 1
-            if boundary is None:
-                boundary = shape.Boundary()
-            result = geom.Intersection(shape)
-            if any(lines(result.Intersection(boundary))):
-                counts["on_divide"] += 1
-                result = result.Difference(boundary)
-        for part in lines(result):
-            feature = ogr.Feature(dst.GetLayerDefn())
-            feature.SetFrom(row)
-            feature.SetFID(-1)
-            feature.SetGeometry(part)
-            dst.CreateFeature(feature)
-            counts[row["waterway"]] += 1
+        # Some GDAL versions wrap after exploding and return a MultiLineString.
+        # Test each side independently; its combined envelope spans the globe.
+        for geom in lines(row.GetGeometryRef()):
+            west, east, _, _ = geom.GetEnvelope()
+            if east - west > 180:
+                # Never draw an OSM edge across Eurasia through the wrong hemisphere.
+                raise ValueError(f"Не разделён переход 180° у OSM {row['osm_id']}")
+            if not prepared.Intersects(geom):
+                continue
+            if prepared.Contains(geom):
+                result = geom
+            else:
+                counts["boundary_candidates"] += 1
+                if boundary is None:
+                    boundary = shape.Boundary()
+                result = geom.Intersection(shape)
+                if any(lines(result.Intersection(boundary))):
+                    counts["on_divide"] += 1
+                    result = result.Difference(boundary)
+            for part in lines(result):
+                feature = ogr.Feature(dst.GetLayerDefn())
+                feature.SetFrom(row)
+                feature.SetFID(-1)
+                feature.SetGeometry(part)
+                dst.CreateFeature(feature)
+                counts[row["waterway"]] += 1
     dst.CommitTransaction()
     dst = out = None
     return dict(counts)
@@ -179,7 +181,9 @@ def calculate(key, source, mask, parent, python):
                 exc.stderr = errors.read().decode(errors="replace")
                 print(exc.stderr, file=sys.stderr)
                 raise
-        ranked = stage / "rank/01-ranked/01-ranked.gpkg"
+        ranking = stage / "rank/01-ranked"
+        entry["antimeridian_river_junctions"] = read(ranking / "split-summary.json").get("antimeridian_river_junctions", 0)
+        ranked = ranking / "01-ranked.gpkg"
         output = stage / "output"
         volga_channels.run(ranked, output, volga=key == VOLGA)
         gpkg = output / "candidate.gpkg"

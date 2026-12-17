@@ -2,7 +2,7 @@ import argparse,contextlib,datetime,fcntl,hashlib,json,os,platform,shutil,sqlite
 from pathlib import Path
 import shapely,pyproj
 import prepare_input,run_ural,merge_water_lines,simplify_water_lines,finalize_water_print
-VERSION='water-print-standalone-1'
+VERSION='water-print-standalone-2'
 def say(*a):print(time.strftime('%H:%M:%S'),*a,flush=True)
 def sha(path):
     h=hashlib.sha256()

@@ -17,7 +17,7 @@ else
     if [[ ${1:-} == --geofabrik ]]; then shift; fi
     [[ -f /mnt/nod/geofabrik/enabled ]] || { echo "Сначала включите общий кэш Geofabrik"; exit 1; }
     case " $* " in
-        *" --compose "*|*" --basin "*|*" --basin="*|*" --all "*|*" --lakes "*|*" --survey "*) ;;
+        *" --compose "*|*" --basin "*|*" --basin="*|*" --antimeridian "*|*" --all "*|*" --lakes "*|*" --survey "*) ;;
         *) set -- --all "$@" ;;
     esac
 fi

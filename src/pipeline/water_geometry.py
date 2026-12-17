@@ -35,3 +35,37 @@ def distance(a,b):
     h=math.sin((lat2-lat1)/2)**2+math.cos(lat1)*math.cos(lat2)*math.sin((lon2-lon1)/2)**2
     return 2*6371008.8*math.asin(math.sqrt(min(1,max(0,h))))
 
+
+
+def topology_xy(point):
+    """The two exact representations of the antimeridian are one graph node."""
+    x, y = point
+    return (180.0, y) if x == -180.0 else point
+
+
+def wrap_line(points):
+    """Split WGS84 geometry at ±180, with the same seam latitude on both sides."""
+    current = [points[0]]
+    for bx, by in points[1:]:
+        ax, ay = current[-1]
+        if abs(bx - ax) <= 180:
+            current.append((bx, by))
+            continue
+        seam = 180.0 if ax >= 0 else -180.0
+        # A segment along the seam has two equivalent longitude encodings.
+        if ax == seam and bx == -seam:
+            current.append((seam, by))
+            continue
+        unwrapped = bx + 2 * seam
+        y = ay if ax == seam else by if bx == -seam else ay + (by - ay) * (
+            (seam - ax) / (unwrapped - ax))
+        edge = (seam, y)
+        if current[-1] != edge:
+            current.append(edge)
+        if len(current) > 1 and any(p != current[0] for p in current[1:]):
+            yield current
+        current = [(-seam, y)]
+        if current[-1] != (bx, by):
+            current.append((bx, by))
+    if len(current) > 1 and any(p != current[0] for p in current[1:]):
+        yield current

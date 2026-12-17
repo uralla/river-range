@@ -389,6 +389,15 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False, ra
         raise
 
 
+def antimeridian_keys(manifest, planned):
+    """Select only published catchments with river geometry on both seam edges."""
+    keys = [int(row["id"]) for row in manifest["basins"]
+            if row["bounds"][0] == -180 and row["bounds"][2] == 180]
+    if not keys or len(set(keys)) != len(keys) or not set(keys).issubset(planned):
+        raise ValueError("В рабочей карте нет однозначного списка водосборов по обе стороны 180°")
+    return keys
+
+
 def run_basin(root, masks, report, key, *, rank_only=False, osm_not_before=None):
     keys = [key]
     options = {} if osm_not_before is None else {"osm_not_before": osm_not_before}
@@ -412,6 +421,8 @@ def main():
     parser.add_argument("--rank-only", action="store_true", help="Только расчёт, без сборки и публикации карты")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--basin", type=int, help="Пересчитать бассейн и обновить рабочую карту")
+    group.add_argument("--antimeridian", action="store_true",
+                       help="Пересчитать опубликованные бассейны на 180° и обновить рабочую карту")
     group.add_argument("--survey", action="store_true")
     group.add_argument("--lakes", action="store_true")
     group.add_argument("--all", action="store_true")
@@ -456,6 +467,9 @@ def main():
             with urlopen(INDEX, timeout=90) as response:
                 index = json.load(response)
         keys = ids if args.basin is None else [args.basin]
+        if args.antimeridian:
+            keys = antimeridian_keys(night.read(night.WORK / "current/http/current.json"), ids)
+            night.say(f"Водосборы по обе стороны 180°: {keys}")
         batch = lake_plan(masks, ids, "survey" if args.survey else "batch") if args.lakes or args.survey else None
         if batch:
             keys = list(dict.fromkeys(r["basin"] for r in batch))
@@ -467,7 +481,8 @@ def main():
         if not static or ((base / "inputs.json").exists() and night.basin_catalog.current(
                 night.WORK, night.read(base / "inputs.json")) == static):
             check_gaps(report, gaps, base)
-        name = "coverage-lakes" if batch else f"coverage-{args.basin}" if args.basin else "coverage"
+        name = ("coverage-lakes" if batch else "coverage-antimeridian" if args.antimeridian
+                else f"coverage-{args.basin}" if args.basin else "coverage")
         night.save(root / (name + ".json"), report)
         night.save(root / (name + "-gaps.geojson"), gaps)
         night.say(f"{root} {report['summary']} {sorted(report['files'])}")
@@ -476,6 +491,16 @@ def main():
         elif args.basin is not None:
             run_basin(root, masks, report, args.basin, rank_only=args.rank_only,
                       osm_not_before=args.osm_not_before)
+        elif args.antimeridian:
+            ranked_run = trial(root, masks, report, keys)
+            joined = {key: night.read(ranked_run / "basins" / str(key) / "done.json")
+                      .get("antimeridian_river_junctions", 0) for key in keys}
+            night.say(f"Направленные стыки рек на 180° по бассейнам: {joined}")
+            if not any(joined.values()):
+                night.stage(ranked_run, "failed")
+                raise ValueError("Не найдено точных стыков через 180°; рабочая карта не изменена")
+            if not args.rank_only:
+                compose(root, masks, keys, update_current=True, ranked_run=ranked_run)
         elif args.all:
             trial(root, masks, report, keys, build=not args.rank_only)
 

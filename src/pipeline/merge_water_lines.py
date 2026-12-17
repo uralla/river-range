@@ -3,6 +3,8 @@
 import argparse,collections as C,datetime,json,hashlib,os,sys,time,zipfile
 from pathlib import Path
 import math,struct
+from water_geometry import topology_xy
+
 
 def parts(blob):
     if not blob or blob[:2]!=b'GP':raise RuntimeError('Invalid GeoPackage geometry')
@@ -76,7 +78,7 @@ class Writer:
         self.db.close()
 
 
-def chains(rows):
+def chains(rows, seam_nodes=()):
     # fid, node_from, node_to, name, waterway, river_index
     incoming=C.defaultdict(list);outgoing=C.defaultdict(list)
     indeg=C.Counter();outdeg=C.Counter();byid={}
@@ -89,7 +91,7 @@ def chains(rows):
     nxt={};prev={}
     for (node,key),ins in incoming.items():
         outs=outgoing.get((node,key),[])
-        if len(ins)!=1 or len(outs)!=1:continue
+        if node in seam_nodes or len(ins)!=1 or len(outs)!=1:continue
         if not (key[0] or '').strip() and (indeg[node]!=1 or outdeg[node]!=1):continue
         a,b=ins[0],outs[0]
         if a!=b:nxt[a]=b;prev[b]=a
@@ -123,6 +125,9 @@ def merge(source,out):
     intermittent_column = 'intermittent' if any(r[1]=='intermittent' for r in db.execute('pragma table_info(osm_segments)')) else 'NULL'
     rows=list(db.execute(f'select fid,node_from,node_to,name,waterway,river_index,{intermittent_column} from osm_segments order by fid'))
     if not rows:raise ValueError('Пустой слой')
+    seam_nodes = set()
+    if db.execute("select 1 from sqlite_master where type='table' and name='antimeridian_nodes'").fetchone():
+        seam_nodes = {r[0] for r in db.execute('select node_id from antimeridian_nodes')}
     for f,u,v,name,kind,idx,_ in rows:
         if u is None or v is None or kind is None:raise ValueError('Missing topology/type')
         if idx is not None and (not isinstance(idx,int) or idx<1):raise ValueError('Invalid index')
@@ -143,7 +148,7 @@ def merge(source,out):
         node_coords={};nsource=0;input_vertices=0;output_vertices=0;merged_count=0;max_chain=0
         histogram=C.Counter();before=C.Counter();after=C.Counter()
         for r in rows:before[r[5]]+=1
-        for ids in chains(rows):
+        for ids in chains(rows, seam_nodes):
             merged_count+=1;coords=[];members=[];statuses=set();length=0.0
             f,u,_,name,kind,idx,intermittent=byid[ids[0]]
             for seq,f in enumerate(ids):
@@ -155,6 +160,7 @@ def merge(source,out):
                 cs=ps[0]
                 if not all(math.isfinite(x) and math.isfinite(y) for x,y in cs):raise ValueError('Nonfinite coordinate')
                 for node,xy in ((r[1],cs[0]),(r[2],cs[-1])):
+                    if node in seam_nodes:xy=topology_xy(xy)
                     if node_coords.setdefault(node,xy)!=xy:raise ValueError('Node coordinates inconsistent: '+str(node))
                 if coords and coords[-1]!=cs[0]:raise AssertionError('Geometry gap')
                 start=len(coords)-1 if coords else 0

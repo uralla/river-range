@@ -55,6 +55,30 @@ class National(unittest.TestCase):
             self.assertEqual(row["osm_id"], "0")
             self.assertEqual(row.GetGeometryRef().GetPoints(), [(.5+x*.5,.5),(1+x*.5,.5)])
 
+    def test_antimeridian_multiline_keeps_both_directions(self):
+        source = self.base / "lines.geojson"
+        point_a, point_b = [179.8, .25], [-179.7, .75]
+        feature = dict(type="Feature", properties=dict(waterway="river", osm_id="42", name="Seam", other_tags=""),
+                       geometry=dict(type="LineString", coordinates=[point_a,point_b]))
+        night.save(source, dict(type="FeatureCollection", features=[feature]))
+        waterways = self.base / "waterways.gpkg"
+        night.extract(source, waterways)
+        mask = self.base / "mask.geojson"
+        polygon = ogr.Geometry(ogr.wkbMultiPolygon)
+        polygon.AddGeometry(box(179))
+        polygon.AddGeometry(box(-180))
+        night.planet.mask_geometry(mask, polygon)
+        output = self.base / "clipped.gpkg"
+        self.assertEqual(night.clip(waterways, mask, output)["river"], 2)
+        ds = ogr.Open(str(output))
+        stretches = [row.GetGeometryRef().GetPoints() for row in ds.GetLayer()]
+        west = next(line for line in stretches if line[0][0] > 0)
+        east = next(line for line in stretches if line[0][0] < 0)
+        self.assertEqual(west[0], tuple(point_a))
+        self.assertEqual(east[-1], tuple(point_b))
+        self.assertEqual((west[-1][0], east[0][0]), (180, -180))
+        self.assertEqual(west[-1][1], east[0][1])
+
     def test_rerun_skips_success_and_retries_failures(self):
         with patch.object(night,"guard",return_value=nullcontext()), patch.object(night,"calculate") as calc:
             empty = lambda k: dict(empty=True, id=str(k))

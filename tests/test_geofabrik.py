@@ -25,6 +25,17 @@ class Coverage(unittest.TestCase):
             (self.root / f"{k}.geojson").write_text(json.dumps(dict(features=[feature("test",0,east)])))
         (self.root / "enabled").touch()
 
+    def test_antimeridian_selects_only_two_sided_live_basins(self):
+        manifest = {"basins": [
+            {"id":"1","bounds":[-180,64,180,69]},
+            {"id":"2","bounds":[179,64,180,69]},
+            {"id":"3","bounds":[-180,64,-179,69]},
+            {"id":"4","bounds":[-179.99,64,180,69]},
+        ]}
+        self.assertEqual(gf.antimeridian_keys(manifest, [1,2,3,4]), [1])
+        with self.assertRaises(ValueError):
+            gf.antimeridian_keys(manifest, [2,3,4])
+
     def test_union_no_double_count(self):
         report, gaps = gf.analyze(self.root,[1,2],self.index,100,lambda _:10)
         self.assertEqual(report["basins"]["1"]["regions"],["russia"])

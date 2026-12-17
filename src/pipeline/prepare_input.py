@@ -3,6 +3,7 @@ from pathlib import Path
 from shapely import wkb
 from pyproj import CRS, Transformer
 from gpkg_io import Writer
+from water_geometry import topology_xy, wrap_line
 KINDS=('river','stream','canal','ditch','drain')
 def qi(s):return '"'+s.replace('"','""')+'"'
 _HSTORE_PAIR=re.compile(r'"((?:[^"\\]|\\.)*)"\s*=>\s*"((?:[^"\\]|\\.)*)"', re.S)
@@ -70,7 +71,7 @@ def normalize(source,out,layer,basins=None):
     basin_stats = collections.Counter()
     def column(name):return qi(name) if name in fields else 'NULL'
     sql='select '+','.join([qi(pk),column('osm_id'),column('name'),column('waterway'),column('intermittent'),column('other_tags'),qi(geom)])+' from '+qi(table)+' order by '+qi(pk)
-    kept=scanned=parts_count=vertices=0;kinds=collections.Counter();dig=hashlib.sha256()
+    kept=scanned=parts_count=vertices=wrapped=0;kinds=collections.Counter();dig=hashlib.sha256()
     for fid,oid,name,kind,intermittent,other,blob in db.execute(sql):
         scanned+=1
         tags=read_tags(other) if other and (not kind or name is None or intermittent is None) else {}
@@ -92,13 +93,18 @@ def normalize(source,out,layer,basins=None):
             if not any(xy[j]!=xy[0] for j in range(1,len(xy))):raise ValueError('Нулевая геометрия FID '+str(fid))
             osm_id = str(oid if oid is not None else fid)
             if kind=='stream':
-                w.db.execute('INSERT OR IGNORE INTO stream_outlets VALUES(?,?)',xy[-1])
-            pieces = [(xy, None, None)] if basins is None else list(basins.split(xy))
-            if len(pieces)>1:
+                w.db.execute('INSERT OR IGNORE INTO stream_outlets VALUES(?,?)',topology_xy(xy[-1]))
+            crosses = any(abs(a[0]-b[0]) > 180 for a,b in zip(xy,xy[1:]))
+            chunks = list(wrap_line(xy)) if crosses else [xy]
+            if not chunks:raise ValueError('Нулевая геометрия на 180° FID '+str(fid))
+            wrapped += crosses
+            pieces = [(part,None,None) for part in chunks] if basins is None else [
+                piece for part in chunks for piece in basins.split(part)]
+            if basins is not None and len(pieces)>1:
                 basin_stats['split_lines'] += 1
                 w.db.execute('INSERT INTO basin_review VALUES(?,?,?,?)',(fid,osm_id,'split',len(pieces)))
             for coordinates, basin_id, issue in pieces:
-                values = [osm_id,name,kind,intermittent,int(coordinates[0]==xy[0])]
+                values = [osm_id,name,kind,intermittent,int(topology_xy(coordinates[0])==topology_xy(xy[0]))]
                 if basins is not None:
                     values += [basin_id,issue]
                     basin_stats[issue or 'assigned_pieces'] += 1
@@ -114,7 +120,7 @@ def normalize(source,out,layer,basins=None):
     w.db.execute('alter table lines__water_lines rename column geom to _extract_geom')
     w.db.execute("update gpkg_geometry_columns set column_name='_extract_geom'")
     w.close();db.close()
-    summary={'source':str(source),'layer':table,'source_crs':crs.to_string(),'reprojected':transform is not None,'source_features_scanned':scanned,'water_features':kept,'line_parts':parts_count,'vertices':vertices,'waterway_counts':dict(kinds),'xy_only':True,'relations_geometry_added':False,'polygons_included':False,'note':'Geometries and direction come from OSM. No snapping, HydroRIVERS matching or river index transfer.'}
+    summary={'source':str(source),'layer':table,'source_crs':crs.to_string(),'reprojected':transform is not None,'source_features_scanned':scanned,'water_features':kept,'line_parts':parts_count,'antimeridian_wrapped_parts':wrapped,'vertices':vertices,'waterway_counts':dict(kinds),'xy_only':True,'relations_geometry_added':False,'polygons_included':False,'note':'Geometries and direction come from OSM. No snapping, HydroRIVERS matching or river index transfer.'}
     if basins is not None:
         if not basin_stats['assigned_pieces']:
             raise ValueError('Границы HydroBASINS не покрывают ни одного участка')
