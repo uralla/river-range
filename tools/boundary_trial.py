@@ -124,7 +124,7 @@ def stage_copies(out,files,edits):
         stage.rename(out/"corrected")
 
 
-def pilot(base,live,out):
+def pilot(base,live,out,*,use_live=False):
 
     import night_basins as night
     keys = read(base/"masks/plan.json")["ids"]
@@ -198,7 +198,16 @@ def pilot(base,live,out):
                      r["before"][0]>r["before"][1] and r["after"][1]>=r["after"][0]
                      for r in results) for way,pair in CONTROLS.items())
     if passed and not regressions:
-        stage_copies(out,files,edits)
+        if use_live:
+            if unmatched:
+                raise ValueError(f"Нет точного соответствия с рабочей картой: {unmatched}")
+            mapped = defaultdict(list)
+            for k,items in edits.items():
+                for *fields,fid in items:
+                    mapped[k].append((*fields,prior[k,fid].fid))
+            stage_copies(out,{k:live/f"{k}.gpkg" for k in mapped},mapped)
+        else:
+            stage_copies(out,files,edits)
     return dict(status="passed" if passed and not regressions else "review",seam=len(seam),
                 unmatched=dict(unmatched),remapped=remapped,regressions=regressions,
                 comparison="incomplete" if unmatched else "complete",

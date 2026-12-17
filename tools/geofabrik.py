@@ -337,7 +337,7 @@ def trial(root, masks, report, keys, *, build=False, batch=None, osm_not_before=
     return base
 
 
-def compose(root, masks, keys, *, survey_preview=False, update_current=False, ranked_run=None, seam_check=None):
+def compose(root, masks, keys, *, survey_preview=False, update_current=False, ranked_run=None, seam_check=None, boundary_files=None):
     plan = night.read(masks / "plan.json")
     rules = () if survey_preview else production_rules(masks, plan["ids"], keys)
     if seam_check is not None:
@@ -367,6 +367,16 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False, ra
         entries.extend(prior)
         sources.update(prior_sources)
         night.save(base / "publication.json", {"previous": str(active), "coverage": sorted(previous_ids)})
+    if boundary_files is not None:
+        if not seam_check or not boundary_files or not set(boundary_files)<=set(inherited):
+            raise ValueError("Нет проверенных исходных бассейнов")
+        for entry in entries:
+            key = entry["id"]
+            if key in boundary_files:
+                inherited[key] = boundary_files[key]
+                digest = night.sha(inherited[key])
+                entry["sha256"] = digest
+                sources[key] = dict(sources[key],sha256=digest,boundary_transfer=True)
     dates = sorted({item["timestamp"] for item in sources.values()})
     static = (night.read(masks.parent / "source.json")["static"]
               if (masks.parent / "source.json").exists()
