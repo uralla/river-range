@@ -162,6 +162,8 @@ def build(args):
     if full:
         print("Проверяю изолированные сегменты полного слоя…", flush=True)
     isolated = isolated_segments(layer, fields)
+    from seam_ranks import constraints, limits
+    rules = constraints(json.loads(args.seam_pairs.read_text())) if getattr(args,"seam_pairs",None) else {}
     if args.bbox:
         reverse = osr.CoordinateTransformation(wgs, srs)
         layer.SetSpatialFilterRect(*reverse.TransformBounds(*args.bbox, 21))
@@ -291,7 +293,8 @@ def build(args):
                 continue
             dst = tiers[tier]
             f = ogr.Feature(dst.GetLayerDefn())
-            if isolated is not None and row.GetFID() in isolated:
+            seam_floor = limits(row, geom, rules)
+            if seam_floor is None and isolated is not None and row.GetFID() in isolated:
                 f.SetField("isolated", 1)
                 isolated_visible += 1
             for column in NUMERIC:
@@ -322,7 +325,7 @@ def build(args):
                     if shown.IsEmpty():
                         continue
                     f.SetGeometry(shown)
-                    f.SetField("river_index", float(new_rank))
+                    f.SetField("river_index", float(max(new_rank,seam_floor or 0)))
                     f.SetField("length_m", float(length))
                     f.SetField("upstream_unique_km", float(end/1000))
                     dst.CreateFeature(f)
@@ -430,6 +433,7 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gpkg", type=Path)
+    parser.add_argument("--seam-pairs", type=Path)
     parser.add_argument("--layer", required=True)
     parser.add_argument("--root", required=True, type=Path, help="Отдельный HTTP-каталог")
     parser.add_argument("--release", required=True, help="Новый идентификатор выпуска")

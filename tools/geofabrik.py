@@ -337,11 +337,16 @@ def trial(root, masks, report, keys, *, build=False, batch=None, osm_not_before=
     return base
 
 
-def compose(root, masks, keys, *, survey_preview=False, update_current=False, ranked_run=None):
+def compose(root, masks, keys, *, survey_preview=False, update_current=False, ranked_run=None, seam_check=None):
     plan = night.read(masks / "plan.json")
     rules = () if survey_preview else production_rules(masks, plan["ids"], keys)
-    selected = compose_geofabrik.verified(root, masks, keys, rules, survey_only=survey_preview,
-                                        ranked_run=ranked_run)
+    if seam_check is not None:
+        if keys or not update_current or survey_preview:
+            raise ValueError("Проверка тайлов требует полного действующего выпуска")
+        selected = []
+    else:
+        selected = compose_geofabrik.verified(root, masks, keys, rules, survey_only=survey_preview,
+                                            ranked_run=ranked_run)
     cfg = night.ROOT.parent / "backend-config.json"
     if not cfg.is_file():
         cfg = night.WORK / "national" / root.name / "guard.json"
@@ -379,8 +384,10 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False, ra
                                                         "production_update": update_current,
                                                         "osm_snapshot_range": [dates[0], dates[-1]],
                                                         "survey_preview": survey_preview})
-        night.stage(base, "ready")
         result = night.read(base / "candidate.json")
+        if seam_check is not None:
+            seam_check(Path(result["path"]))
+        night.stage(base, "ready")
         if update_current:
             night.run(sys.executable, night.ROOT / "deploy/production/switch-map.py",
                       result["release"], "--assembled", base)

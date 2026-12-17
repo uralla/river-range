@@ -399,7 +399,19 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
             for name in (ctx, "qa-context.json", "relief-tiles", "relief-tiles.json"):
                 if (live / name).exists():
                     (http / name).symlink_to((live / name).resolve())
-        run(sys.executable, ROOT / "web/build.py", merged, "--layer", "osm_segments",
+        seam_args = []
+        reference = work / "data/basins/antimeridian-context.json"
+        if reference.is_file():
+            from seam_ranks import evidence
+            # Read the copied per-basin files before node IDs are remapped for display.
+            try:
+                pairs, _ = evidence(http,read(reference),release)
+            except (ValueError, FileNotFoundError) as exc:
+                say(f"Стыки 180° требуют повторной проверки: {exc}")
+            else:
+                save(base / "verified-seams.json",pairs)
+                seam_args = ["--seam-pairs",base / "verified-seams.json"]
+        run(sys.executable, ROOT / "web/build.py", merged, *seam_args, "--layer", "osm_segments",
             "--root", http, "--release", release, "--maxzoom", 12, "--preclipped-basins",
             "--lazy-store", stage / "index", "--progressive-ranks", "--osm-snapshot-timestamp", stamp)
         verify_export(merged, catalog)
