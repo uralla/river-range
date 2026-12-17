@@ -81,7 +81,51 @@ def chord(files,e,i):
         return lines[0][i]
 
 
-def pilot(base,live):
+def fingerprints(path):
+    """Use ordered vertices, independent of GPKG headers, FIDs and node numbers."""
+    from hashlib import sha256
+    from struct import pack
+    with connect(path) as db:
+        for fid,way,blob in db.execute("SELECT fid,osm_id,geom FROM osm_segments WHERE waterway='river'"):
+            digest = sha256()
+            for line in parts(blob):
+                digest.update(pack("<Q",len(line)))
+                for point in line:
+                    digest.update(pack("<dd",*point))
+            yield fid,(str(way),digest.digest())
+
+
+def match(source,live):
+    left = list(fingerprints(source))
+    counts = Counter(key for _,key in left)
+    right = defaultdict(list)
+    for fid,key in fingerprints(live):
+        right[key].append(fid)
+    return {fid:right[key][0] for fid,key in left if counts[key]==1 and len(right.get(key,()))==1}
+
+
+def stage_copies(out,files,edits):
+    """Only sandbox copies of the independent pilot, never production inputs."""
+    import shutil
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        stage = Path(tmp)/"corrected"
+        stage.mkdir()
+        for basin,values in edits.items():
+            dest = stage/f"{basin}.gpkg"
+            shutil.copyfile(files[basin],dest)
+            with closing(sqlite3.connect(dest)) as db,db:
+                cap = db.execute("SELECT coalesce(max(braid_id),0) FROM osm_segments").fetchone()[0]
+                updates = [(a,b,c,None if d is None else cap+1+d,e,f,g)
+                           for a,b,c,d,e,f,g in values]
+                db.executemany("""UPDATE osm_segments SET river_index=?,raw_index=?,upstream_unique_km=?,
+                    braid_id=?,index_raised=?,rank_status=? WHERE fid=?""",updates)
+                if db.total_changes!=len(values) or db.execute("PRAGMA quick_check").fetchone()!=("ok",):
+                    raise ValueError(f"Ошибка записи {basin}")
+        stage.rename(out/"corrected")
+
+
+def pilot(base,live,out):
+
     import night_basins as night
     keys = read(base/"masks/plan.json")["ids"]
     files,edges = {},[]
@@ -115,46 +159,84 @@ def pilot(base,live):
         raise ValueError("Петля в компоненте")
     edits = am.rank_component(rows,links)
     new = {(k,row[-1]):row for k,items in edits.items() for row in items}
-    prior = {}
+    # Reconstruct the seam-only baseline on the SAME independent files.
+    # A previous release may still contain older Planet geometry for some basins.
+    baseline = am.rank_component(rows,seam)
+    old = {(k,item[-1]):item for k,items in baseline.items() for item in items}
+    prior,unmatched,remapped = {},Counter(),0
     for k in edits:
         path = live/f"{k}.gpkg"
-        for e in am.load(path,k):
-            prior[k,e.fid] = e
+        if not path.exists():
+            continue
+        ids = match(files[k],path)
+        index = {e.fid:e for e in am.load(path,k)}
+        for fid,other in ids.items():
+            prior[k,fid] = index[other]
+            remapped += fid!=other
     changed = []
+    regressions = []
     for e in rows:
-        old = prior[e.basin,e.fid]
-        rank,raw,km,_,_,status,_ = new[e.basin,e.fid]
-        if (old.first,old.last,old.way)!=(e.first,e.last,e.way):
-            raise ValueError(f"Обновилась геометрия {e.basin}/{e.fid}")
-        if rank<old.rank or km+1e-6<old.upstream or status in ("cycle_component","downstream_of_cycle"):
-            raise ValueError(f"Регрессия или цикл {e.basin}/{e.fid}")
-        if rank!=old.rank:
-            changed.append(dict(basin=e.basin,fid=e.fid,way=e.way,before=old.rank,after=rank))
+        key = e.basin,e.fid
+        rank,raw,km,_,_,status,_ = new[key]
+        if rank<old[key][0] or km+1e-6<old[key][2] or status in ("cycle_component","downstream_of_cycle"):
+            raise ValueError(f"Регрессия или цикл {key}")
+        published = prior.get(key)
+        if published is None:
+            unmatched[e.basin]+=1
+        elif rank<published.rank or km+1e-6<published.upstream:
+            regressions.append(key)
+        if rank!=old[key][0]:
+            changed.append(dict(basin=e.basin,fid=e.fid,way=e.way,before=old[key][0],after=rank))
     results = []
     for a,b in confirmed:
         points = [(e.basin,e.fid) for e in (a,b)]
         results.append(dict(way=str(a.way),xy=a.last,basins=[a.basin,b.basin],
-                            before=[prior[k].rank for k in points],after=[new[k][0] for k in points],
+                            before=[old[k][0] for k in points],after=[new[k][0] for k in points],
+                            published=[prior[k].rank if k in prior else None for k in points],
                             km=[new[k][2] for k in points]))
     passed = all(any(r["way"]==way and tuple(r["basins"])==pair and
                      r["before"][0]>r["before"][1] and r["after"][1]>=r["after"][0]
                      for r in results) for way,pair in CONTROLS.items())
-    return dict(status="passed" if passed else "review",seam=len(seam),links=results,
-                rejected=rejected,changed=changed)
+    if passed and not regressions:
+        stage_copies(out,files,edits)
+    return dict(status="passed" if passed and not regressions else "review",seam=len(seam),
+                unmatched=dict(unmatched),remapped=remapped,regressions=regressions,
+                comparison="incomplete" if unmatched else "complete",
+                links=results,rejected=rejected,changed=changed)
 
 
-def audit(path):
-    # A same-way transition in the national file is evidence for review only.
+def classify(a,b,branches):
+    names = " ".join((a[2] or "",b[2] or "")).casefold()
+    labels = {a[5],b[5]}
+    if any(r[6] in ("cycle_component","downstream_of_cycle") for r in (a,b)):
+        return "cycle"
+    if "Несколько выходов" in labels:
+        return "multi_outlet"
+    if "Боковая протока" in labels or any(w in names for w in ("ерик","протока","рукав","воложка")):
+        return "side_channel"
+    if branches or a[4] or b[4] or labels.intersection({"Сложная сеть","Локальная коса"}):
+        return "braided"
+    if labels.intersection({"Требует проверки","Ниже изменённой группы"}):
+        return "review"
+    return "same_way"
+
+
+def audit(path, replacements=None):
     starts,ends = defaultdict(list),defaultdict(list)
-    with connect(path) as db:
-        for basin,way,name,rank,blob in db.execute(
-                "SELECT basin_id,osm_id,name,river_index,geom FROM osm_segments WHERE waterway='river'"):
-            for coords in parts(blob):
-                if len(coords)<2:
+    replacements = replacements or {}
+    for file in ([path] if path else [])+[v for v in replacements.values() if v is not None]:
+        with connect(file) as db:
+            fields = {r[1] for r in db.execute("PRAGMA table_info(osm_segments)")}
+            optional = ",".join(k if k in fields else "NULL" for k in ("braid_id","channel_class","rank_status"))
+            for *row,blob in db.execute(
+                    f"SELECT basin_id,osm_id,name,river_index,{optional},geom FROM osm_segments WHERE waterway='river'"):
+                if file==path and str(row[0]) in replacements:
                     continue
-                row = (basin,way,name,rank)
-                starts[coords[0]].append(row)
-                ends[coords[-1]].append(row)
+                for coords in parts(blob):
+                    if len(coords)<2:
+                        continue
+                    starts[coords[0]].append(row)
+                    ends[coords[-1]].append(row)
     result = []
     for p in sorted(starts.keys() & ends.keys()):
         if abs(p[0])==180:
@@ -162,9 +244,29 @@ def audit(path):
         for a in ends[p]:
             for b in starts[p]:
                 if a[0]!=b[0] and a[1] and a[1]==b[1] and a[3] and b[3] and a[3]>b[3]:
+                    branches = len(ends[p])+len(starts[p])>2
                     result.append(dict(way=a[1],name=a[2],xy=p,basins=[a[0],b[0]],
-                                       before=[a[3],b[3]],branches=len(ends[p])+len(starts[p])>2))
+                                       before=[a[3],b[3]],branches=branches,
+                                       category=classify(a,b,branches),channels=[a[5],b[5]]))
+    # Multiple downstream catchments can indicate a delta. Never infer a
+    # transfer from this alone, even when each exact endpoint is degree two.
+    downstream = defaultdict(set)
+    for r in result:
+        downstream[r["basins"][0]].add(r["basins"][1])
+    for r in result:
+        r["delta_review"] = (r["category"]=="multi_outlet" or
+                             len(downstream[r["basins"][0]])>1)
     return sorted(result,key=lambda r:r["before"][1]-r["before"][0])
+
+
+def report(path, target, save, release, replacements=None):
+    candidates = audit(path,replacements)
+    counts = dict(Counter(r["category"] for r in candidates))
+    delta = sum(r["delta_review"] for r in candidates)
+    save(target,dict(release=release,categories=counts,delta_review=delta,candidates=candidates))
+    print("Возможные дельты — переходов для проверки",delta)
+    print("Межбассейновые переходы",len(candidates),counts,target,flush=True)
+    return candidates
 
 
 def main():
@@ -176,21 +278,22 @@ def main():
     out = Path(tempfile.mkdtemp(dir=WORK/"reports",prefix="boundary-"))
     print("Отчёт",out,release,flush=True)
     try:
-        result = pilot(base,live)
+        result = pilot(base,live,out)
     except (ValueError,KeyError,FileNotFoundError) as error:
         result = dict(status="review",reason=str(error))
     night.save(out/"pilot.json",result)
     print("Чукотка",result["status"],result.get("reason",""),
           "стыков 180°",result.get("seam"),"новых",len(result.get("links",[])),
           "изменений",len(result.get("changed",[])),flush=True)
+    print("Сравнение с картой",result.get("comparison"),"другой FID",result.get("remapped"),
+          "нет однозначной пары",result.get("unmatched"),"регрессий",len(result.get("regressions",[])))
     for row in result.get("rejected",[]):
         if row["way"] in CONTROLS:
             print("Не подтверждён исходной геометрией",row,flush=True)
     for row in result.get("links",[]):
         if row["way"] in CONTROLS:
             print(row,flush=True)
-    national = audit(live/"all.gpkg")
-    night.save(out/"national.json",dict(release=release,candidates=national))
+    national = report(live/"all.gpkg",out/"national.json",night.save,release)
     print("Россия, кандидатов",len(national),"без развилок",sum(not r["branches"] for r in national))
     for row in national[:10]:
         print(row)

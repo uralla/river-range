@@ -331,6 +331,18 @@ def process(base, ids, manager, python, force=None):
     by_id = {e["id"]: e for e in completed if not e["empty"]}
     if len(completed) != len(ids) or len(by_id) != sum(not e["empty"] for e in completed):
         raise ValueError("Нарушена полнота списка расчётов")
+    if pending and (base/"inputs.json").is_file():
+        from boundary_trial import report as boundary_report
+        live = WORK/"current/http"
+        active = read(live/"current.json").get("release") if (live/"current.json").exists() else None
+        previous = live/"downloads"/active/"all.gpkg" if active else None
+        updates = {e["id"]:base/"basins"/e["id"]/e["version"]/"candidate.gpkg"
+                   for e in by_id.values()}
+        if previous and previous.is_file() and len(ids)<len(read(live/"current.json").get("basins",[])):
+            updates.update({e["id"]:None for e in completed if e["empty"]})
+        else:
+            previous = None
+        boundary_report(previous,base/"boundary-calculation.json",save,base.name,updates)
     return [by_id[str(k)] for k in ids if str(k) in by_id]
 
 
@@ -383,6 +395,8 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
         merged = stage / "combined.gpkg"
         tick("combining",0)
         combine(files, merged, lambda n: tick("combining",n))
+        from boundary_trial import report as boundary_report
+        boundary_report(merged,base/"boundary-release.json",save,release)
         tick("tiles",0)
         with closing(sqlite3.connect(merged)) as db:
             if dict(db.execute("SELECT basin_id,count(*) FROM osm_segments GROUP BY basin_id")) != {

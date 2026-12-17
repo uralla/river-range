@@ -31,3 +31,23 @@ class TestBoundaryTrial(unittest.TestCase):
         self.assertFalse(list(pairs([a,b,b])))
         self.assertFalse(list(pairs([a,replace(b,way="99")])))
         self.assertFalse(list(pairs([a,replace(b,first=(179.500001,68))])))
+
+    def test_match_directed_and_unique(self):
+        from boundary_trial import match
+        from unittest.mock import patch
+        a = [(1,("9","forward")),(2,("10","forward")),(3,("11","duplicate"))]
+        b = [(7,("9","forward")),(2,("10","reverse")),(4,("11","duplicate")),(5,("11","duplicate"))]
+        with patch("boundary_trial.fingerprints",side_effect=[a,b]):
+            self.assertEqual(match("independent","live"),{1:7})
+
+    def test_classification(self):
+        from boundary_trial import classify
+        plain = ["1","2","Обь",19,None,None,"normal"]
+        self.assertEqual(classify(plain,plain,False),"same_way")
+        self.assertEqual(classify(plain,plain,True),"braided")
+        for field,value,category in [(5,"Несколько выходов","multi_outlet"),
+                                     (2,"ерик Казачий","side_channel"),
+                                     (6,"cycle_component","cycle")]:
+            other = plain.copy()
+            other[field] = value
+            self.assertEqual(classify(plain,other,False),category)
