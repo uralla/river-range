@@ -421,6 +421,7 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
             final_pairs,_ = evidence(http,read(reference),release)
             from seam_ranks import constraints
             constraints(final_pairs)
+            save(base/"verified-seams.json",final_pairs)
         merged = stage / "combined.gpkg"
         tick("combining",0)
         combine(files, merged, lambda n: tick("combining",n))
@@ -447,7 +448,8 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
                     (http / name).symlink_to((live / name).resolve())
         run(sys.executable, ROOT / "web/build.py", merged, "--layer", "osm_segments",
             "--root", http, "--release", release, "--maxzoom", 12, "--preclipped-basins",
-            "--lazy-store", stage / "index", "--osm-snapshot-timestamp", stamp)
+            "--lazy-store", stage / "index", "--osm-snapshot-timestamp", stamp,
+            *(["--seam-pairs",base/"verified-seams.json"] if pairs else ()))
         if final_rank.digest([stage/"index"/(release+".gpkg")],"main")!=expected:
             raise ValueError("Речные ранги или геометрия индекса не совпадают с all.gpkg")
         merged.rename(downloads / "all.gpkg")
