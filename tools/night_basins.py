@@ -407,11 +407,16 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
         rules = final_rank.floors(links,pairs)
         from boundary_trial import report as boundary_report
         boundary_report(None,base/"boundary-source.json",save,release,{f.stem:f for f in files})
+        from print_growth import plan_growth
+        tick("headwaters",0)
+        growth,summary = plan_growth(files,rules)
+        save(base/"growth.json",summary)
+        say(f"Рост от истоков {summary['counts']}")
         tick("print",0)
         for i,(target,item) in enumerate(zip(files,catalog,strict=True),1):
             shutil.copyfile(target,raw/target.name)
             item["calculation_rows"] = item["rows"]
-            item["rows"],stats = final_rank.export(target,rules.get(item["id"],{}))
+            item["rows"],stats = final_rank.export(target,rules.get(item["id"],{}),growth.get(item["id"]))
             counts.update(stats)
             item["print_sha256"] = sha(target)
             if i%50==0:
@@ -446,9 +451,11 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
             for name in (ctx, "qa-context.json", "relief-tiles", "relief-tiles.json"):
                 if (live / name).exists():
                     (http / name).symlink_to((live / name).resolve())
+        save(base/"print-links.json",links)
         run(sys.executable, ROOT / "web/build.py", merged, "--layer", "osm_segments",
             "--root", http, "--release", release, "--maxzoom", 12, "--preclipped-basins",
             "--lazy-store", stage / "index", "--osm-snapshot-timestamp", stamp,
+            *(["--print-links",base/"print-links.json"] if links else ()),
             *(["--seam-pairs",base/"verified-seams.json"] if pairs else ()))
         if final_rank.digest([stage/"index"/(release+".gpkg")],"main")!=expected:
             raise ValueError("Речные ранги или геометрия индекса не совпадают с all.gpkg")

@@ -143,7 +143,7 @@ def confirm(row,a,b,live,meta,cache):
                   for geom in night.lines(f.GetGeometryRef()))
     return "confirmed" if matches==1 else "source_review"
 
-def national_trial(rows,live,meta,out):
+def national_trial(rows,live,meta,out,accept=None):
     ogr.UseExceptions()
     results = [dict(r,trial="review") for r in pending(rows)]
     eligible = []
@@ -190,6 +190,8 @@ def national_trial(rows,live,meta,out):
             values = {(k,item[-1]):item for k,items in updates.items() for item in items}
             if any(v[5]!="normal" for v in values.values()):
                 raise ValueError("Цикл в компоненте")
+            if accept is not None:
+                accept(network,group,values)
         except ValueError as exc:
             for r,_,_ in group:
                 r.update(trial="protected",reason=str(exc))

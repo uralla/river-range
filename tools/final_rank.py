@@ -64,7 +64,7 @@ def intervals(r,floor):
     return "progressive",plan
 
 
-def export(path,external):
+def export(path,external,growth=None):
     counts = Counter()
     with closing(sqlite3.connect(path)) as db,db:
         db.row_factory = sqlite3.Row
@@ -96,7 +96,18 @@ def export(path,external):
                 # Existing branch-specific reductions are not a license to promote every arm.
                 counts["lower_in_graph"]+=1
                 floor = 0
+            target = (growth or {}).get(fid)
+            if target is not None:
+                from print_growth import proposal
+                if proposal(r,max(floor,external.get(key,0)),lines)!=target:
+                    raise ValueError(f"Изменился исток {path.name}/{fid}")
+                # Only the staged print copy gets the new endpoint ceiling.
+                r["river_index"] = target
+                r["raw_index"] = target
+                counts["headwater_growth"]+=1
             mode,plan = intervals(r,max(floor,external.get(key,0)))
+            if target is not None and (len(plan)<2 or plan[-1][2]!=target):
+                raise ValueError(f"Недопустимый рост {path.name}/{fid}")
             if len(lines)!=1 or any(abs(a[0]-b[0])>180 for a,b in zip(lines[0],lines[0][1:])):
                 mode,plan = "unavailable",[]
             counts[mode]+=1
@@ -122,6 +133,16 @@ def export(path,external):
                 db.execute(insert,[r[c] for c in columns])
                 r["node_from"]=r["node_to"]
             counts["added"]+=len(paths)-1
+        if growth:
+            verified = defaultdict(list)
+            for fid,rank,dist in db.execute("""SELECT print_source_fid,river_index,upstream_unique_km
+                    FROM osm_segments WHERE progressive_status='progressive' ORDER BY upstream_unique_km"""):
+                if fid in growth:
+                    verified[fid].append(rank)
+            for fid,target in growth.items():
+                actual = verified[fid]
+                if not actual or actual[0] not in (1,2) or actual!=list(range(actual[0],target+1)):
+                    raise ValueError(f"Рост не подтверждён в печатном слое {path.name}/{fid}: {actual}")
         if any(matched[k]!=1 for k in external):
             raise ValueError(f"Нет однозначного начала линии для {path.name}: {[k for k in external if matched[k]!=1][:5]}")
         total = db.execute("SELECT count(*) FROM osm_segments").fetchone()[0]

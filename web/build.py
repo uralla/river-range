@@ -166,6 +166,11 @@ def build(args):
     isolated = isolated_segments(layer, fields)
     from seam_ranks import constraints, limits
     rules = constraints(json.loads(args.seam_pairs.read_text())) if getattr(args,"seam_pairs",None) else {}
+    connected = set()
+    if getattr(args,"print_links",None):
+        for link in json.loads(args.print_links.read_text()):
+            for k,i in zip(link["basins"],(-1,0),strict=True):
+                connected.add((str(k),str(link["way"]),i,tuple(link["xy"])))
     if args.bbox:
         reverse = osr.CoordinateTransformation(wgs, srs)
         layer.SetSpatialFilterRect(*reverse.TransformBounds(*args.bbox, 21))
@@ -297,8 +302,13 @@ def build(args):
             f = ogr.Feature(dst.GetLayerDefn())
             seam_floor = limits(row, geom, rules)
             if seam_floor is None and isolated is not None and row.GetFID() in isolated:
-                f.SetField("isolated", 1)
-                isolated_visible += 1
+                from isolation import line_parts
+                if not connected or not any(
+                    (str(row["basin_id"]),str(row["osm_id"]),i,
+                     part.GetPoint(part.GetPointCount()-1 if i==-1 else 0)[:2]) in connected
+                    for part in line_parts(geom) if part.GetPointCount() for i in (-1,0)):
+                    f.SetField("isolated", 1)
+                    isolated_visible += 1
             for column in NUMERIC:
                 if column in fields:
                     number = row[column]
@@ -436,6 +446,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gpkg", type=Path)
     parser.add_argument("--seam-pairs", type=Path)
+    parser.add_argument("--print-links", type=Path)
     parser.add_argument("--layer", required=True)
     parser.add_argument("--root", required=True, type=Path, help="Отдельный HTTP-каталог")
     parser.add_argument("--release", required=True, help="Новый идентификатор выпуска")
