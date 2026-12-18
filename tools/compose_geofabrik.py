@@ -108,6 +108,13 @@ def live_inputs(work, active, replacement_ids):
         gpkg = http / 'downloads' / release / (key + '.gpkg')
         if not gpkg.is_file() or gpkg.is_symlink() or not gpkg.resolve().is_relative_to(active):
             raise ValueError(f'Нет опубликованного GeoPackage бассейна {key}; покрытие не меняю')
+        if meta.get('print_version'):
+            if sha(gpkg)!=row.get('print_sha256'):
+                raise ValueError(f'Изменён печатный слой {key}')
+            gpkg = active/'calculation'/(key+'.gpkg')
+            if gpkg.is_symlink() or not gpkg.is_file() or not gpkg.resolve().is_relative_to(active):
+                raise ValueError(f'Нет исходного графа {key}')
+            row = dict(row,rows=row["calculation_rows"])
         provenance = meta.get('basin_sources', {}).get(key, {})
         digest = sha(gpkg)
         if provenance.get('sha256', digest) != digest:

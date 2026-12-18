@@ -84,7 +84,10 @@ def publish(active,live,out,rows):
     files = {f.stem:f for f in (out/"corrected").glob("*.gpkg")}
     previous = {identity(r) for r in rows}
     def check(run):
-        current = read(run.parent/"boundary-release.json")["candidates"]
+        current = read(run.parent/"boundary-source.json")["candidates"]
+        printed = read(run.parent/"boundary-release.json")["candidates"]
+        if any(str(r["way"]) in bt.CONTROLS for r in printed):
+            raise ValueError("Падение ранга в печатном GPKG на контрольной реке")
         added = {identity(r) for r in current}-previous
         if added or {identity(r) for r in current} & {(r["way"],tuple(map(str,r["basins"])),tuple(r["xy"])) for r in result["links"]}:
             raise ValueError(f"Новые падения или не пройден контроль: {list(added)[:5]}")
@@ -95,9 +98,9 @@ def publish(active,live,out,rows):
             raise ValueError(f"Стыки 180°: {seam['issues']}")
         if (WORK/"current").resolve()!=active:
             raise ValueError("Рабочий выпуск сменился")
-        print("Проверены 41 стык и обе контрольные реки. Осталось переходов",len(current),flush=True)
+        print("Проверены 41 стык и обе контрольные реки. Осталось переходов в печатном слое",len(printed),flush=True)
     masks = (night.basin_catalog.current(WORK) or WORK/"national/261207")/"masks"
-    geofabrik.compose(ROOT,masks,[],update_current=True,seam_check=check,boundary_files=files)
+    geofabrik.compose(ROOT,masks,[],update_current=True,seam_check=check,boundary_files=files,verified_transfers=result["links"])
 
 
 def components(edges):

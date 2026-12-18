@@ -130,6 +130,8 @@ def build(args):
     fields = {f.GetName() for f in layer.schema}
     if not {"river_index", "name", "waterway"} <= fields:
         raise ValueError("Нужны поля river_index, name и waterway")
+    if (national or "print_source_fid" in fields) and progressive:
+        raise ValueError("Печатный GPKG уже содержит окончательный river_index")
     if national and "basin_id" not in fields:
         raise ValueError("Нет basin_id в готовом наборе водосборов")
     srs = layer.GetSpatialRef()
@@ -460,7 +462,7 @@ def main():
         parser.error("Неподходящий идентификатор выпуска")
     if args.clip_basin and (args.bbox or args.full_network or not args.no_activate):
         parser.error("--clip-basin требует --no-activate и несовместим с --bbox/--full-network.")
-    if args.progressive_ranks and not args.preclipped_basins and ((not args.bbox and not args.clip_basin) or not args.no_activate):
+    if args.progressive_ranks and ((not args.bbox and not args.clip_basin) or not args.no_activate):
         parser.error("--progressive-ranks требует --bbox или --clip-basin, а также --no-activate.")
     if args.full_network and args.bbox:
         parser.error("--full-network несовместим с --bbox")

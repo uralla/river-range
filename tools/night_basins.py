@@ -376,7 +376,12 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
         http = stage / "http"
         downloads = http / "downloads" / release
         downloads.mkdir(parents=True)
+        from collections import Counter
+        import final_rank
+        raw = stage/"calculation"
+        raw.mkdir()
         files, catalog = [], []
+        counts = Counter()
         def tick(stage_name, count):
             state = read(base / "progress.json")
             state.update(map_stage=stage_name, map_done=count, map_total=len(entries), updated=time.time())
@@ -392,16 +397,43 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
             if len(files)%20 == 0:
                 tick("copying",len(files))
             catalog.append({key:e[key] for key in ("id","name","bounds","rows")})
+        links = (extra_meta or {}).get("verified_transfers",[])
+        reference = work/"data/basins/antimeridian-context.json"
+        pairs = []
+        if reference.is_file():
+            from seam_ranks import evidence
+            pairs,_ = evidence(http,read(reference),release)
+            save(base/"verified-seams.json",pairs)
+        rules = final_rank.floors(links,pairs)
+        from boundary_trial import report as boundary_report
+        boundary_report(None,base/"boundary-source.json",save,release,{f.stem:f for f in files})
+        tick("print",0)
+        for i,(target,item) in enumerate(zip(files,catalog,strict=True),1):
+            shutil.copyfile(target,raw/target.name)
+            item["calculation_rows"] = item["rows"]
+            item["rows"],stats = final_rank.export(target,rules.get(item["id"],{}))
+            counts.update(stats)
+            item["print_sha256"] = sha(target)
+            if i%50==0:
+                say(f"Печатный GPKG {i}/{len(files)}")
+                tick("print",i)
+        if pairs:
+            final_pairs,_ = evidence(http,read(reference),release)
+            from seam_ranks import constraints
+            constraints(final_pairs)
         merged = stage / "combined.gpkg"
         tick("combining",0)
         combine(files, merged, lambda n: tick("combining",n))
-        from boundary_trial import report as boundary_report
+        verify_export(merged,catalog)
+        final_rank.check_links(merged,links)
+        expected = final_rank.digest(files)
+        if expected!=final_rank.digest([merged]):
+            raise ValueError("Геометрия или ранги all.gpkg отличаются от файлов бассейнов")
+        save(base/"print-check.json",dict(release=release,counts=dict(counts),sha256=expected,
+                                          transfers=len(links),seams=len(pairs)))
+        say(f"Печатный слой проверен: {dict(counts)}, переходов {len(links)}, стыков {len(pairs)}")
         boundary_report(merged,base/"boundary-release.json",save,release)
         tick("tiles",0)
-        with closing(sqlite3.connect(merged)) as db:
-            if dict(db.execute("SELECT basin_id,count(*) FROM osm_segments GROUP BY basin_id")) != {
-                    e["id"]:e["rows"] for e in entries}:
-                raise ValueError("Нарушена принадлежность линий при сборке")
         cache = work / "map-http/map-cache"
         if cache.is_dir():
             (stage / "map-cache").symlink_to(cache)
@@ -413,26 +445,15 @@ def build_map(base, entries, stamp, work=WORK, *, origins=None, extra_meta=None,
             for name in (ctx, "qa-context.json", "relief-tiles", "relief-tiles.json"):
                 if (live / name).exists():
                     (http / name).symlink_to((live / name).resolve())
-        seam_args = []
-        reference = work / "data/basins/antimeridian-context.json"
-        if reference.is_file():
-            from seam_ranks import evidence
-            # Read the copied per-basin files before node IDs are remapped for display.
-            try:
-                pairs, _ = evidence(http,read(reference),release)
-            except (ValueError, FileNotFoundError) as exc:
-                say(f"Стыки 180° требуют повторной проверки: {exc}")
-            else:
-                save(base / "verified-seams.json",pairs)
-                seam_args = ["--seam-pairs",base / "verified-seams.json"]
-        run(sys.executable, ROOT / "web/build.py", merged, *seam_args, "--layer", "osm_segments",
+        run(sys.executable, ROOT / "web/build.py", merged, "--layer", "osm_segments",
             "--root", http, "--release", release, "--maxzoom", 12, "--preclipped-basins",
-            "--lazy-store", stage / "index", "--progressive-ranks", "--osm-snapshot-timestamp", stamp)
-        verify_export(merged, catalog)
+            "--lazy-store", stage / "index", "--osm-snapshot-timestamp", stamp)
+        if final_rank.digest([stage/"index"/(release+".gpkg")],"main")!=expected:
+            raise ValueError("Речные ранги или геометрия индекса не совпадают с all.gpkg")
         merged.rename(downloads / "all.gpkg")
         manifest = http / "river-tiles" / release / "manifest.json"
         meta = read(manifest)
-        meta.update(basins=catalog, minzoom=2, hasContext=(http / "qa-context.json").is_file(),
+        meta.update(basins=catalog, print_version=1,print_digest=expected,progressive_ranks=dict(counts), minzoom=2, hasContext=(http / "qa-context.json").is_file(),
                     hasRelief=(http / "relief-tiles.json").is_file())
         if (base / "inputs.json").is_file() and "sources" in read(base / "inputs.json"):
             meta["osm_provider"] = "Geofabrik"

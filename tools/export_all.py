@@ -21,7 +21,7 @@ def combine(files, dest, tick=None):
             db.execute("ATTACH DATABASE ? AS part", (str(path),))
             values = ",".join(f"CASE WHEN {f}>0 THEN {f}+{offset} ELSE {f} END"
                               if f in ("node_from","node_to") else f for f in fields)
-            db.execute(f"INSERT INTO osm_segments({columns}) SELECT {values} FROM part.osm_segments")
+            db.execute(f"INSERT INTO osm_segments({columns}) SELECT {values} FROM part.osm_segments ORDER BY fid")
             offset += max(0, db.execute(size + "part.osm_segments").fetchone()[0])
             db.commit()
             db.execute("DETACH DATABASE part")

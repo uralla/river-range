@@ -337,7 +337,7 @@ def trial(root, masks, report, keys, *, build=False, batch=None, osm_not_before=
     return base
 
 
-def compose(root, masks, keys, *, survey_preview=False, update_current=False, ranked_run=None, seam_check=None, boundary_files=None):
+def compose(root, masks, keys, *, survey_preview=False, update_current=False, ranked_run=None, seam_check=None, boundary_files=None, verified_transfers=None):
     plan = night.read(masks / "plan.json")
     rules = () if survey_preview else production_rules(masks, plan["ids"], keys)
     if seam_check is not None:
@@ -367,6 +367,12 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False, ra
         entries.extend(prior)
         sources.update(prior_sources)
         night.save(base / "publication.json", {"previous": str(active), "coverage": sorted(previous_ids)})
+    if verified_transfers is None:
+        verified_transfers = []
+        if update_current:
+            for link in night.read(active/"http/current.json").get("verified_transfers",[]):
+                if not any(str(k) in origins for k in link["basins"]):
+                    verified_transfers.append(link)
     if boundary_files is not None:
         if not seam_check or not boundary_files or not set(boundary_files)<=set(inherited):
             raise ValueError("Нет проверенных исходных бассейнов")
@@ -390,7 +396,7 @@ def compose(root, masks, keys, *, survey_preview=False, update_current=False, ra
         with night.guard(manager):
             night.stage(base, "map")
             night.build_map(base, entries, dates[0], inherited=inherited, order_masks=masks,
-                            origins=origins, extra_meta={"basin_sources": sources,
+                            origins=origins, extra_meta={"basin_sources": sources, "verified_transfers":verified_transfers,
                                                         "production_update": update_current,
                                                         "osm_snapshot_range": [dates[0], dates[-1]],
                                                         "survey_preview": survey_preview})
